@@ -1,6 +1,6 @@
 services:
   app:
-    image: ghcr.io/silentely/tg-signpulse:latest
+    image: ${TG_SIGNPULSE_IMAGE:-ghcr.io/tunecc/tg-signpulse:fork-tune-dev}
     container_name: tg-signpulse
     ports:
       - "8080:8080"
