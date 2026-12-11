@@ -14,6 +14,11 @@ const router = createRouter({
         { path: 'dashboard', name: 'dashboard', component: () => import('../views/Dashboard.vue') },
         { path: 'accounts', name: 'accounts', component: () => import('../views/Accounts.vue') },
         { path: 'tasks', name: 'tasks', component: () => import('../views/Tasks.vue') },
+        {
+          path: 'tasks/broadcast/new',
+          name: 'broadcast-task-create',
+          component: () => import('../views/BroadcastTaskCreate.vue'),
+        },
         { path: 'plugins', name: 'plugins', component: () => import('../views/Plugins.vue') },
         { path: 'logs', name: 'logs', component: () => import('../views/Logs.vue') },
         {

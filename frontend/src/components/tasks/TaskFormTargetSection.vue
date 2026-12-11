@@ -3,7 +3,7 @@
  * 任务表单：目标会话选择 / 多目标 Tab / 批量勾选 / Chat Folders 筛选 / Forum Topics 发现。
  */
 import { computed, ref, watch } from 'vue'
-import { AlertTriangle, Folder, MessageSquare, RefreshCw } from '@lucide/vue'
+import { AlertTriangle, Check, Folder, MessageSquare, RefreshCw } from '@lucide/vue'
 import CustomSelect from '../CustomSelect.vue'
 import type { ChatInfo, FolderItem, TopicItem } from '../../lib/api'
 import { listAccountFolders, listForumTopics } from '../../lib/api'
@@ -95,6 +95,24 @@ const onChatIdUpdate = (id: number) => {
   const found = props.availableChats.find((c) => c.id === id)
   emit('update:selectedChatName', found?.title || found?.username || String(id))
 }
+
+/** 当前已选会话；搜索清空后从可用会话列表兜底解析名称。 */
+const selectedChatInfo = computed(() => {
+  if (!props.selectedChatId) return null
+  return (
+    props.availableChats.find((c) => c.id === props.selectedChatId)
+    || props.chatSearchResults.find((c) => c.id === props.selectedChatId)
+    || null
+  )
+})
+
+const selectedChatLabel = computed(() => {
+  const chat = selectedChatInfo.value
+  if (!chat) return String(props.selectedChatId)
+  return chat.title || chat.username || String(chat.id)
+})
+
+const isChatSelected = (chat: ChatInfo) => props.selectedChatId === chat.id
 
 // ─── Chat Folders ───
 const folders = ref<FolderItem[]>([])
@@ -374,18 +392,47 @@ const onTopicChange = (val: string | number) => {
                 :id="`task-form-chat-search-opt-${idx}`"
                 type="button"
                 role="option"
-                :aria-selected="activeSearchIndex === idx"
-                class="w-full text-left p-2 border-b border-[var(--sp-border)] hover:bg-[var(--sp-surface-subtle)] cursor-pointer text-sm"
-                :class="activeSearchIndex === idx ? 'bg-[var(--sp-surface-subtle)]' : ''"
+                :aria-selected="isChatSelected(chat)"
+                class="w-full text-left p-2 border-b border-[var(--sp-border)] hover:bg-[var(--sp-surface-subtle)] cursor-pointer text-sm flex items-center gap-2"
+                :class="isChatSelected(chat)
+                  ? 'bg-[var(--sp-accent-soft)]'
+                  : (activeSearchIndex === idx ? 'bg-[var(--sp-surface-subtle)]' : '')"
                 @mouseenter="activeSearchIndex = idx"
                 @click="activeSearchIndex = -1; emit('select-chat', chat)"
               >
-                <span class="block font-medium truncate">{{ chat.title || chat.username || chat.id }}</span>
-                <span class="block text-[10px] text-[var(--sp-text-muted)] font-mono">{{ chat.id }}</span>
+                <span class="flex-1 min-w-0">
+                  <span class="block font-medium truncate">{{ chat.title || chat.username || chat.id }}</span>
+                  <span class="block text-[10px] text-[var(--sp-text-muted)] font-mono">{{ chat.id }}</span>
+                </span>
+                <span
+                  v-if="isChatSelected(chat)"
+                  class="flex items-center gap-1 text-[10px] text-[var(--sp-accent-text)] shrink-0"
+                >
+                  <Check class="w-3.5 h-3.5" />
+                  {{ t('taskForm.selected') }}
+                </span>
               </button>
               <div v-if="!chatSearchResults.length" class="p-3 text-xs text-[var(--sp-text-muted)]">{{ t('taskForm.noResults') }}</div>
             </template>
           </div>
+        </div>
+        <div
+          v-if="selectedChatId"
+          data-testid="selected-chat-chip"
+          class="inline-flex items-center gap-1.5 max-w-full rounded border border-[var(--sp-accent)]/40 bg-[var(--sp-accent-soft)] px-2 py-1 text-[11px] text-[var(--sp-accent-text)]"
+        >
+          <Check class="w-3.5 h-3.5 shrink-0" />
+          <span class="truncate">{{ t('taskForm.selectedChat', { name: selectedChatLabel }) }}</span>
+          <span class="font-mono text-[10px] opacity-70 shrink-0">{{ selectedChatId }}</span>
+          <button
+            type="button"
+            class="shrink-0 ml-0.5 hover:opacity-70 cursor-pointer"
+            :aria-label="t('taskForm.clearSelectedChat')"
+            :title="t('taskForm.clearSelectedChat')"
+            @click="emit('update:selectedChatId', 0); emit('update:selectedChatName', '')"
+          >
+            ×
+          </button>
         </div>
       </div>
     </div>

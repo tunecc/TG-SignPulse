@@ -19,6 +19,20 @@ const baseProps = {
 }
 
 describe('TaskListToolbar 搜索状态', () => {
+  it('提供独立的群发任务入口，不触发现有添加弹窗', async () => {
+    const wrapper = mount(TaskListToolbar, { props: baseProps })
+    const button = wrapper
+      .findAll('button')
+      .find((item) => item.text().includes('tasks.newBroadcastTask'))
+
+    expect(button).toBeTruthy()
+    await button!.trigger('click')
+
+    expect(wrapper.emitted('open-broadcast-create')).toHaveLength(1)
+    expect(wrapper.emitted('open-add')).toBeUndefined()
+    wrapper.unmount()
+  })
+
   it('输入搜索会立即同步父级，清除后不会恢复旧查询', async () => {
     const wrapper = mount(TaskListToolbar, {
       props: { ...baseProps, searchQuery: 'old', hasListFilters: true },

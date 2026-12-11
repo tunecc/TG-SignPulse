@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch, onUnmounted } from 'vue'
-import { Plus, Power, Pause, Play, Trash2, Search, LayoutTemplate } from '@lucide/vue'
+import { Plus, Power, Pause, Play, Trash2, Search, LayoutTemplate, Megaphone } from '@lucide/vue'
 import FilterChip from '../FilterChip.vue'
 import { BUILT_IN_TEMPLATES } from '../../lib/task-templates'
 import type { TaskListModeFilter } from '../../lib/task-list-filter'
@@ -32,6 +32,7 @@ const emit = defineEmits<{
   (e: 'pick-template', id: string): void
   (e: 'open-shared-templates'): void
   (e: 'open-add'): void
+  (e: 'open-broadcast-create'): void
   (e: 'clear-list-filters'): void
   (e: 'clear-account-filter'): void
 }>()
@@ -210,6 +211,9 @@ onUnmounted(() => document.removeEventListener('click', closeTemplateMenuOnOutsi
       </div>
       <button type="button" class="ui-btn-secondary !px-2.5 !py-1.5 !text-xs cursor-pointer" @click="emit('open-shared-templates')">
         {{ t('sharedTemplates.title') }}
+      </button>
+      <button type="button" class="ui-btn-secondary !px-2.5 !py-1.5 !text-xs cursor-pointer" @click="emit('open-broadcast-create')">
+        <Megaphone class="w-3.5 h-3.5" /> {{ t('tasks.newBroadcastTask') }}
       </button>
       <button type="button" class="ui-btn-primary !px-2.5 !py-1.5 !text-xs cursor-pointer" @click="emit('open-add')">
         <Plus class="w-3.5 h-3.5" /> {{ t('taskModal.addTitle') }}

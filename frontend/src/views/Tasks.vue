@@ -487,6 +487,7 @@ const openLogs = (task: TaskUiItem, tab: 'history' | 'hits' | null = null, accou
       @pick-template="pickTemplate"
       @open-shared-templates="showSharedTemplates = true"
       @open-add="openAddBlank"
+      @open-broadcast-create="router.push({ name: 'broadcast-task-create' })"
       @clear-list-filters="clearListFilters"
       @clear-account-filter="clearAccountFilter"
     />
