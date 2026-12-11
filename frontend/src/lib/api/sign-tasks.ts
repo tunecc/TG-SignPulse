@@ -48,6 +48,7 @@ export interface SignTask {
   random_seconds: number;
   jitter_seconds?: number;
   sign_interval: number;
+  account_interval?: string;
   enabled: boolean;
   last_run?: LastRunInfo | null;
   execution_mode?: "fixed" | "range" | "listen";
@@ -77,6 +78,7 @@ export interface CreateSignTaskRequest {
   random_seconds?: number;
   jitter_seconds?: number;
   sign_interval?: number;
+  account_interval?: string;
   execution_mode?: "fixed" | "range" | "listen";
   range_start?: string;
   range_end?: string;
@@ -102,6 +104,7 @@ export interface UpdateSignTaskRequest {
   random_seconds?: number;
   jitter_seconds?: number;
   sign_interval?: number;
+  account_interval?: string;
   execution_mode?: "fixed" | "range" | "listen";
   range_start?: string;
   range_end?: string;

@@ -40,6 +40,7 @@ from backend.services.stream_tickets import (
     get_stream_ticket_store,
 )
 from backend.services.task_config_io import TaskConfigConflict
+from backend.utils.account_stagger import normalize_account_interval
 from backend.utils.names import validate_storage_name
 from backend.utils.time import utc_now
 from tg_signer.config import WorkflowConfigError
@@ -120,6 +121,9 @@ class SignTaskCreate(BaseModel):
         0, ge=0, le=3600, description="Jitter random delay seconds, max 3600"
     )
     sign_interval: Optional[int] = Field(None, description="Action interval seconds")
+    account_interval: Optional[str] = Field(
+        None, description="Account stagger seconds: 300 or 300-600"
+    )
     execution_mode: Optional[str] = Field("fixed", description="fixed/range")
     range_start: Optional[str] = Field(None, description="Range start")
     range_end: Optional[str] = Field(None, description="Range end")
@@ -168,6 +172,10 @@ class SignTaskCreate(BaseModel):
             raise ValueError("任务名称不能包含非法路径字符")
         return text
 
+    @validator("account_interval", allow_reuse=True)
+    def account_interval_must_be_valid(cls, v: Optional[str]) -> str:
+        return normalize_account_interval(v)
+
 
 class SignTaskUpdate(BaseModel):
     revision: Optional[str] = None
@@ -180,6 +188,9 @@ class SignTaskUpdate(BaseModel):
         None, ge=0, le=3600, description="Jitter random delay seconds, max 3600"
     )
     sign_interval: Optional[int] = Field(None, description="Action interval seconds")
+    account_interval: Optional[str] = Field(
+        None, description="Account stagger seconds: 300 or 300-600"
+    )
     execution_mode: Optional[str] = Field(None, description="fixed/range")
     range_start: Optional[str] = Field(None, description="Range start")
     range_end: Optional[str] = Field(None, description="Range end")
@@ -223,6 +234,10 @@ class SignTaskUpdate(BaseModel):
     metric_rules: Optional[List[Dict[str, Any]]] = Field(
         None, description="Numeric extraction rules"
     )
+
+    @validator("account_interval", allow_reuse=True)
+    def account_interval_must_be_valid(cls, v: Optional[str]) -> str:
+        return normalize_account_interval(v)
 
 
 class ActiveRunsResponse(BaseModel):
@@ -426,6 +441,7 @@ def create_sign_task(
             random_seconds=payload.random_seconds,
             jitter_seconds=payload.jitter_seconds or 0,
             sign_interval=payload.sign_interval,
+            account_interval=payload.account_interval,
             execution_mode=payload.execution_mode or "fixed",
             range_start=payload.range_start or "",
             range_end=payload.range_end or "",
@@ -539,6 +555,7 @@ def update_sign_task(
             random_seconds=payload.random_seconds,
             jitter_seconds=payload.jitter_seconds,
             sign_interval=payload.sign_interval,
+            account_interval=payload.account_interval,
             execution_mode=payload.execution_mode,
             range_start=payload.range_start,
             range_end=payload.range_end,

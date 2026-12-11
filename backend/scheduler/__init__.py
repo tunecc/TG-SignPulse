@@ -14,6 +14,8 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
 from tzlocal import get_localzone
 
+from backend.utils.account_stagger import resolve_account_stagger_delay
+
 if TYPE_CHECKING:
     from backend.services.sign_tasks import SignTaskService, TaskConfigScan
 
@@ -507,7 +509,9 @@ async def run_startup_catch_up(
                 item["account_name"],
                 current["scheduled_at"],
             )
-            await _job_run_sign_task(item["account_name"], item["name"])
+            await _job_run_sign_task(
+                item["account_name"], item["name"], is_catch_up=True
+            )
             ran.append(
                 {
                     "name": item["name"],
@@ -527,7 +531,10 @@ async def run_startup_catch_up(
 
 
 async def _job_run_sign_task(
-    account_name: str, task_name: str, is_direct: bool = False
+    account_name: str,
+    task_name: str,
+    is_direct: bool = False,
+    is_catch_up: bool = False,
 ) -> None:
     """运行签到任务的 Job 包装器"""
     from backend.services.sign_tasks import get_sign_task_service
@@ -587,6 +594,49 @@ async def _job_run_sign_task(
                 task_config, tz
             )
 
+        local_now = datetime.now(tz) if tz is not None else datetime.now()
+        account_delay_seconds = 0.0
+        if (
+            not is_range_mode
+            and not is_compensation
+            and not is_direct
+            and not is_catch_up
+        ):
+            stagger_config = dict(task_config)
+            raw_account_names = stagger_config.get("account_names")
+            if (
+                isinstance(raw_account_names, (list, tuple))
+                and "*" in raw_account_names
+            ):
+                try:
+                    expanded = sign_task_service._expand_account_names(
+                        list(raw_account_names)
+                    )
+                except Exception as exc:
+                    logger.debug(
+                        "Scheduler: 任务 %s (账号=%s) 展开通配账号失败，跳过错峰: %s",
+                        task_name,
+                        account_name,
+                        exc,
+                    )
+                else:
+                    if isinstance(expanded, list):
+                        stagger_config["account_names"] = expanded
+            account_delay_seconds = resolve_account_stagger_delay(
+                stagger_config,
+                account_name,
+                local_now.strftime("%Y-%m-%d"),
+                task_name=task_name,
+            )
+            if account_delay_seconds > 0:
+                logger.info(
+                    "Scheduler: 任务 %s (账号=%s) 账号错峰延迟 %.1f 秒",
+                    task_name,
+                    account_name,
+                    account_delay_seconds,
+                )
+        total_delay_seconds = range_delay_seconds + account_delay_seconds
+
         # 持久执行队列：调度只负责准入，Worker 负责执行。开关关闭或 Worker
         # 未运行时保持原有直接执行链路，便于一键回退。
         from backend.infrastructure.queue import TriggerSource
@@ -601,7 +651,6 @@ async def _job_run_sign_task(
                 trigger_source = TriggerSource.SCHEDULED
             if not is_range_mode:
                 _ADAPTIVE_NEXT_RUNS.pop(job_id, None)
-            local_now = datetime.now(tz) if tz is not None else datetime.now()
             # 队列 expires_at = available_at + ttl；range 模式要求窗口结束后
             # 不再补执行，因此从剩余窗口里扣除随机延迟。延迟被截断到窗口
             # 末端时 ttl 会归零，必须保留最小领取余量，否则作业刚可领取就被
@@ -609,7 +658,7 @@ async def _job_run_sign_task(
             queue_ttl_seconds = (
                 max(
                     RANGE_QUEUE_EDGE_TTL_SECONDS,
-                    range_remaining_seconds - range_delay_seconds,
+                    range_remaining_seconds - total_delay_seconds,
                 )
                 if range_remaining_seconds is not None
                 else None
@@ -622,7 +671,7 @@ async def _job_run_sign_task(
                     trigger_source=trigger_source,
                     local_date=local_now.strftime("%Y-%m-%d"),
                     config_revision=str(task_config.get("revision") or ""),
-                    delay_seconds=range_delay_seconds,
+                    delay_seconds=total_delay_seconds,
                     ttl_seconds=queue_ttl_seconds,
                     force=False,
                 )
@@ -653,11 +702,23 @@ async def _job_run_sign_task(
                 account_name,
             )
 
-        if range_delay_seconds > 0:
-            if range_delay_seconds > 45.0 and scheduler and scheduler.running:
+        if task_config and not is_range_mode:
+            _ADAPTIVE_NEXT_RUNS.pop(job_id, None)
+            # 调度抖动由 CronTrigger 的 jitter 承担，这里不重复 sleep；
+            # 账号错峰与 range 随机延迟只在下面统一延迟一次。
+
+        if total_delay_seconds > 0:
+            if total_delay_seconds > 45.0 and scheduler and scheduler.running:
                 from apscheduler.jobstores.base import JobLookupError
 
-                oneshot_prefix = f"range-oneshot-{account_name}-{task_name}-"
+                account_stagger_only = (
+                    account_delay_seconds > 0 and range_delay_seconds <= 0
+                )
+                oneshot_prefix = (
+                    f"account-stagger-oneshot-{account_name}-{task_name}-"
+                    if account_stagger_only
+                    else f"range-oneshot-{account_name}-{task_name}-"
+                )
                 for existing_j in scheduler.get_jobs():
                     if str(existing_j.id or "").startswith(oneshot_prefix):
                         try:
@@ -665,13 +726,14 @@ async def _job_run_sign_task(
                         except JobLookupError:
                             pass
                 now = datetime.now(tz) if tz is not None else datetime.now()
-                one_shot_run_time = now + timedelta(seconds=range_delay_seconds)
-                one_shot_id = f"range-oneshot-{account_name}-{task_name}-{int(one_shot_run_time.timestamp())}"
+                one_shot_run_time = now + timedelta(seconds=total_delay_seconds)
+                one_shot_id = f"{oneshot_prefix}{int(one_shot_run_time.timestamp())}"
                 logger.info(
-                    "Scheduler: 任务 %s (账号=%s) 随机时间段延迟较大 (%.1f 秒)，转为 APScheduler 单次触发任务 %s (计划执行: %s)",
+                    "Scheduler: 任务 %s (账号=%s) %s延迟较大 (%.1f 秒)，转为 APScheduler 单次触发任务 %s (计划执行: %s)",
                     task_name,
                     account_name,
-                    range_delay_seconds,
+                    "账号错峰" if account_stagger_only else "随机时间段",
+                    total_delay_seconds,
                     one_shot_id,
                     one_shot_run_time.strftime("%Y-%m-%d %H:%M:%S"),
                 )
@@ -684,11 +746,7 @@ async def _job_run_sign_task(
                     misfire_grace_time=3600,
                 )
                 return
-            await asyncio.sleep(range_delay_seconds)
-        elif task_config and not is_range_mode:
-            _ADAPTIVE_NEXT_RUNS.pop(job_id, None)
-            # 错峰延迟由 CronTrigger 的 jitter 承担（见 create_cron_trigger），
-            # 此处不再重复 sleep，避免实际延迟达到配置上限的两倍
+            await asyncio.sleep(total_delay_seconds)
 
         # run_task_with_logs 是 async 的，我们使用它（service 已在上方获取）。
         # 调度属于非手动触发：当天已成功的账号由执行器跳过，避免重复签到。

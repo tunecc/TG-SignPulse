@@ -72,6 +72,49 @@ def stored_task(tmp_path, monkeypatch):
     return service, path, config
 
 
+def test_account_interval_create_update_read_and_clone(stored_task):
+    service, _path, _before = stored_task
+    created = service.create_task(
+        task_name="interval_task",
+        account_name="acc2",
+        account_names=["acc2"],
+        sign_at="08:00",
+        chats=[],
+        account_interval="300",
+    )
+    assert created["account_interval"] == "300"
+
+    path = service.signs_dir / "acc2" / "interval_task" / "config.json"
+    config = json.loads(path.read_text())
+    updated = service.update_task(
+        task_name="interval_task",
+        account_name="acc2",
+        account_interval="300-600",
+        field_mask=["account_interval"],
+        revision=config_revision(config),
+    )
+    assert updated["account_interval"] == "300-600"
+    assert (
+        service.get_task("interval_task", account_name="acc2")["account_interval"]
+        == "300-600"
+    )
+
+    cloned = service.clone_task(
+        "interval_task", "interval_task_clone", account_name="acc2"
+    )
+    assert cloned["account_interval"] == "300-600"
+
+
+def test_legacy_config_without_account_interval_reads_empty(stored_task):
+    service, path, _before = stored_task
+    config = json.loads(path.read_text())
+    config.pop("account_interval", None)
+    path.write_text(json.dumps(config))
+    service._refresh_tasks_cache_after_write()
+
+    assert service.get_task("daily", account_name="acc")["account_interval"] == ""
+
+
 def test_masked_metadata_roundtrip_preserves_every_unmasked_field(stored_task):
     service, path, before = stored_task
     service.update_task(

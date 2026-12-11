@@ -1,0 +1,71 @@
+name: Fork Docker Image
+
+# fork 专用：任意工作分支推送即构建并推送测试镜像，避免上游 docker.yml
+# 只覆盖 main/dev 的限制。main/dev 仍由上游 docker.yml 构建，避免重复。
+on:
+  push:
+    branches:
+      - "**"
+      - "!main"
+      - "!dev"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: fork-docker-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Login to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute image tags
+        id: vars
+        shell: bash
+        run: |
+          owner="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          image="ghcr.io/${owner}/tg-signpulse"
+          safe_ref="$(echo "${GITHUB_REF_NAME}" | tr '[:upper:]' '[:lower:]' | sed 's#[^a-z0-9._-]#-#g')"
+          short_sha="${GITHUB_SHA::12}"
+          app_version="$(sed -n 's/^__version__[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' tg_signer/version.py | head -1)"
+          app_version="${app_version:-0.0.0}"
+          {
+            echo "tags<<EOF"
+            echo "${image}:fork-${safe_ref}"
+            echo "${image}:fork-${short_sha}"
+            echo "EOF"
+          } >> "${GITHUB_OUTPUT}"
+          echo "app_version=${app_version}" >> "${GITHUB_OUTPUT}"
+          echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "${GITHUB_OUTPUT}"
+
+      - name: Build and push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64
+          tags: ${{ steps.vars.outputs.tags }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          build-args: |
+            GIT_SHA=${{ github.sha }}
+            GIT_BRANCH=${{ github.ref_name }}
+            APP_VERSION=${{ steps.vars.outputs.app_version }}
+            BUILD_TIME=${{ steps.vars.outputs.build_time }}

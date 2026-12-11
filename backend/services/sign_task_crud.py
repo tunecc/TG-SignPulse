@@ -343,6 +343,7 @@ class SignTaskCrudMixin:
         random_seconds: int = 0,
         jitter_seconds: int = 0,
         sign_interval: Optional[int] = None,
+        account_interval: Optional[str] = None,
         account_name: str = "",
         account_names: Optional[List[str]] = None,
         execution_mode: str = "fixed",
@@ -421,6 +422,7 @@ class SignTaskCrudMixin:
                 random_seconds=random_seconds,
                 jitter_seconds=jitter_seconds,
                 sign_interval=int(sign_interval),
+                account_interval=account_interval,
                 chats=chats,
                 execution_mode=execution_mode,
                 range_start=range_start,
@@ -528,6 +530,7 @@ class SignTaskCrudMixin:
             random_seconds=random_seconds,
             jitter_seconds=int(src.get("jitter_seconds", 0) or 0),
             sign_interval=src.get("sign_interval"),
+            account_interval=src.get("account_interval"),
             account_name=str(primary or ""),
             account_names=list(account_names) if account_names else [str(primary)],
             execution_mode=str(src.get("execution_mode") or "fixed"),
@@ -633,6 +636,7 @@ class SignTaskCrudMixin:
         random_seconds: Optional[int] = None,
         jitter_seconds: Optional[int] = None,
         sign_interval: Optional[int] = None,
+        account_interval: Optional[str] = None,
         account_name: Optional[str] = None,
         account_names: Optional[List[str]] = None,
         execution_mode: Optional[str] = None,
@@ -727,6 +731,7 @@ class SignTaskCrudMixin:
             random_seconds=random_seconds,
             jitter_seconds=jitter_seconds,
             sign_interval=sign_interval,
+            account_interval=account_interval,
             execution_mode=execution_mode,
             range_start=range_start,
             range_end=range_end,
@@ -757,6 +762,7 @@ class SignTaskCrudMixin:
         next_random_seconds = fields["random_seconds"]
         next_jitter_seconds = fields["jitter_seconds"]
         next_sign_interval = fields["sign_interval"]
+        next_account_interval = fields["account_interval"]
         next_chats = fields["chats"]
         next_execution_mode = fields["execution_mode"]
         next_range_start = fields["range_start"]
@@ -815,6 +821,7 @@ class SignTaskCrudMixin:
                 random_seconds=next_random_seconds,
                 jitter_seconds=next_jitter_seconds,
                 sign_interval=next_sign_interval,
+                account_interval=next_account_interval,
                 chats=next_chats,
                 execution_mode=next_execution_mode,
                 range_start=next_range_start,

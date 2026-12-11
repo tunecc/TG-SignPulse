@@ -12,6 +12,7 @@ import { buildActions, actionsToFlowSteps } from './task-form-utils'
  * since older configs may omit defaults that the form displays. */
 const metadataFields = [
   'account_names', 'sign_at', 'execution_mode', 'range_start', 'range_end',
+  'account_interval',
   'retry_count', 'tags', 'adaptive_schedule_enabled', 'adaptive_schedule_patterns',
   'adaptive_schedule_padding_seconds', 'next_task_on_success',
   'next_task_delay_seconds', 'execution_engine',
@@ -69,6 +70,7 @@ export type TaskFormPayloadInput = {
   scheduleMode: 'scheduled' | 'listen'
   timeRange: string
   retryCount: number
+  accountInterval?: string
   targetChats: TargetChatDraftLike[]
   /** 无有效目标时的回退 chat */
   fallbackChatId: number
@@ -262,6 +264,7 @@ export function buildTaskFormPayload(
     ...scheduleFields(input.scheduleMode, input.timeRange),
     random_seconds: 0,
     jitter_seconds: input.jitterSeconds !== undefined && String(input.jitterSeconds).trim() !== '' ? Number(input.jitterSeconds) : undefined,
+    account_interval: (input.accountInterval ?? '').trim(),
     retry_count: input.retryCount,
     tags: input.tags || [],
     adaptive_schedule_enabled: Boolean(input.adaptiveScheduleEnabled),

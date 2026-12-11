@@ -49,7 +49,7 @@ def _contract_digest(contract):
         ("plugins", "e05b3ad0ded5e61f16ffcd157f58ea4531d967a5aea70d503a86c55fc10ffe2e"),
         (
             "components",
-            "7c220c0691f26213144e34ce515f71acf1af747b255a8d8d5de725707e225b54",
+            "82a67a48452540af42930ca8510d4f7676fe40f83b8fc3d630600a7e6cf36bcb",
         ),
     ],
 )

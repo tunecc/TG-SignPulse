@@ -213,6 +213,39 @@ describe('buildTaskFormPayload', () => {
     expect(payload.chats?.[0]?.steps?.[1]?.timeout_seconds).toBe(30)
     expect(payload.chats?.[0]?.steps?.[1]?.next_step_id).toBe('COMPLETE')
   })
+  it('preserves the account stagger interval in payload', () => {
+    const payload = buildTaskFormPayload({
+      taskName: 'staggered',
+      selectedAccounts: ['acc1', 'acc2'],
+      allAccountsMode: false,
+      scheduleMode: 'scheduled',
+      timeRange: '08:00',
+      retryCount: 1,
+      accountInterval: ' 300-600 ',
+      targetChats: [],
+      fallbackChatId: 1,
+      fallbackChatName: 'chat1',
+      fallbackThreadId: '',
+      fallbackSenderFilter: '',
+      fallbackSourceAccount: 'acc1',
+      actions: [{ id: 1, type: 'send_text', value: 'ping', aiPrompt: '' }],
+      listenerKeywords: '',
+      listenerMatchMode: 'contains',
+      listenerPushChannel: 'continue',
+      listenerForwardChatId: '',
+      listenerForwardThreadId: '',
+      listenerBarkUrl: '',
+      listenerCustomUrl: '',
+      listenerServerChanKey: '',
+      listenerIgnoreSelf: true,
+      listenerTimeWindowEnabled: false,
+      listenerActiveTimeStart: '09:00',
+      listenerActiveTimeEnd: '22:00',
+    })
+    expect(payload.account_interval).toBe('300-600')
+    expect(payload.execution_mode).toBe('fixed')
+  })
+
   it('deduplicates target chats with same chatId and threadId to prevent duplicate execution', () => {
     const payload = buildTaskFormPayload({
       taskName: 'dedup_target',

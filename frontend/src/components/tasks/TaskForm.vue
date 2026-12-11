@@ -23,6 +23,7 @@ import { notifyApiError } from '../../lib/notify'
 import { nextActionId } from '../../lib/task-form-utils'
 import { buildTaskFormPayload, buildTaskMetadataPatch, buildTargetFlowPatch, taskTargetKey } from '../../lib/task-form-payload'
 import { buildScheduleCron, parseTaskSchedule } from '../../lib/task-schedule'
+import { sumSendDelayRange } from '../../lib/task-broadcast-estimate'
 import { devLog } from '../../lib/devLog'
 
 const { t } = useI18n()
@@ -48,6 +49,7 @@ const taskName = ref('')
 const taskTags = ref<string[]>([])
 const tagsInput = ref('')
 const retryCount = ref(3)
+const accountInterval = ref('')
 const nextTaskOnSuccess = ref('')
 const nextTaskDelaySeconds = ref<number | undefined>(2)
 const showAdvanced = ref(false)
@@ -119,6 +121,7 @@ const hydrateFromTask = (task: SignTask) => {
   taskName.value = task.name || ''
   taskTags.value = Array.isArray(task.tags) ? [...task.tags] : []
   retryCount.value = task.retry_count ?? 3
+  accountInterval.value = task.account_interval || ''
   adaptive.enabled = Boolean(task.adaptive_schedule_enabled)
   adaptive.paddingSeconds = task.adaptive_schedule_padding_seconds ?? 30
   adaptive.patterns = Array.isArray(task.adaptive_schedule_patterns) ? [...task.adaptive_schedule_patterns] : []
@@ -307,6 +310,7 @@ const buildPayload = () => {
     scheduleMode: scheduleMode.value,
     timeRange: buildScheduleCron(schedule.value) ?? '',
     retryCount: retryCount.value,
+    accountInterval: accountInterval.value,
     targetChats: targetChats.value,
     fallbackChatId: selectedChatId.value || 0,
     fallbackChatName: selectedChatName.value || '',
@@ -366,6 +370,7 @@ const baselineSnapshot = ref<string | null>(null)
 const currentSnapshot = computed(() => JSON.stringify({
   taskName: taskName.value, selectedAccounts: selectedAccounts.value, allAccountsMode: allAccountsMode.value,
   scheduleMode: scheduleMode.value, schedule: schedule.value, retryCount: retryCount.value,
+  accountInterval: accountInterval.value,
   createMode: createMode.value, taskTags: taskTags.value, tagsInput: tagsInput.value,
   targetChats: targetChats.value.map(({ chatId, chatName, messageThreadId, senderFilter, sourceAccount }) => (
     { chatId, chatName, messageThreadId, senderFilter, sourceAccount }
@@ -376,6 +381,12 @@ const currentSnapshot = computed(() => JSON.stringify({
 const isDirty = computed(() => baselineSnapshot.value !== null && currentSnapshot.value !== baselineSnapshot.value)
 const markClean = () => { baselineSnapshot.value = currentSnapshot.value }
 watch(isDirty, (val) => { emit('dirty-change', val) }, { immediate: true })
+
+const broadcastMessageDelay = computed(() => sumSendDelayRange(actions.value))
+const broadcastAccountCount = computed(() => (
+  allAccountsMode.value ? accounts.value.length : selectedAccounts.value.length
+))
+const broadcastChatCount = computed(() => targetChats.value.length)
 
 defineExpose({ buildPayload, buildMetadataPatch, buildFlowPatch, buildUpdatePatch, createMode, validateForSubmit, isDirty, markClean })
 onMounted(() => { loadAccounts() })
@@ -391,9 +402,13 @@ onMounted(() => { loadAccounts() })
       v-model:all-accounts-mode="allAccountsMode"
       v-model:schedule-mode="scheduleMode"
       v-model:schedule="schedule"
+      v-model:account-interval="accountInterval"
       v-model:task-tags="taskTags"
       v-model:tags-input="tagsInput"
       :account-options="accountOptions"
+      :account-count="broadcastAccountCount"
+      :chat-count="broadcastChatCount"
+      :message-delay="broadcastMessageDelay"
       :lock-task-name="props.lockTaskName"
     >
       <TaskFormAdvancedSection

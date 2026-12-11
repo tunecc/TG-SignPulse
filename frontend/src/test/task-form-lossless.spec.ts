@@ -49,6 +49,19 @@ describe('lossless task updates', () => {
     })
   })
 
+  it('masks account interval changes independently from schedule fields', () => {
+    const patch = buildTaskMetadataPatch(
+      original,
+      { account_interval: '300-600' },
+      { account_interval: '' },
+    )
+    expect(patch).toEqual({
+      revision: 'rev1',
+      field_mask: ['account_interval'],
+      account_interval: '300-600',
+    })
+  })
+
   it('updates only the explicitly edited target and retains its unknown fields and interval', () => {
     const patch = buildTargetFlowPatch(original, '1:', { actions: [{ action: 1, text: 'changed' }] })!
     expect(patch.field_mask).toEqual(['chats'])

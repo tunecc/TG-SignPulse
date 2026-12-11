@@ -184,6 +184,32 @@ def test_sign_task_schema_jitter_validation():
         SignTaskUpdate(jitter_seconds=-5)
 
 
+def test_sign_task_schema_account_interval_validation():
+    base_data = {
+        "name": "test_account_interval_task",
+        "sign_at": "08:00",
+        "chats": [
+            {"chat_id": 123456, "actions": [{"type": "text", "text": "checkin"}]}
+        ],
+    }
+    assert SignTaskCreate(**base_data, account_interval="300").account_interval == "300"
+    assert (
+        SignTaskCreate(**base_data, account_interval="300-600").account_interval
+        == "300-600"
+    )
+    assert SignTaskCreate(**base_data, account_interval="0").account_interval == ""
+    assert SignTaskCreate(**base_data, account_interval="").account_interval == ""
+
+    for bad_value in ("-1", "abc", "600-300", "90000"):
+        with pytest.raises(ValidationError):
+            SignTaskCreate(**base_data, account_interval=bad_value)
+
+    assert SignTaskUpdate(account_interval="300").account_interval == "300"
+    assert SignTaskUpdate(account_interval="0").account_interval == ""
+    with pytest.raises(ValidationError):
+        SignTaskUpdate(account_interval="600-300")
+
+
 def test_create_cron_trigger_with_invalid_jitter_and_tz():
     # Negative jitter falls back to 0
     t1 = create_cron_trigger("*/5 * * * *", jitter=-10)

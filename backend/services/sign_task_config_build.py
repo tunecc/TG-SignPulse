@@ -10,6 +10,7 @@ from math import isfinite
 from typing import Any, Dict, List, Mapping, MutableMapping, Optional
 
 from backend.services.notification_channels import normalize_channel_ids
+from backend.utils.account_stagger import normalize_account_interval
 from tg_signer.semantic.models import config_revision
 
 # 共享默认值：build_sign_task_config 与 resolve_update_field_values 统一引用，
@@ -18,6 +19,7 @@ _DEFAULT_TASK_FIELDS: Dict[str, Any] = {
     "random_seconds": 0,
     "jitter_seconds": 0,
     "sign_interval": 1,
+    "account_interval": "",
     "execution_mode": "fixed",
     "range_start": "",
     "range_end": "",
@@ -139,6 +141,9 @@ def normalize_stored_task_fields(config: Dict[str, Any]) -> Dict[str, Any]:
             "jitter_seconds", config.get("jitter_seconds"), int, empty_default=0
         ),
         "sign_interval": config.get("sign_interval", 1),
+        "account_interval": normalize_account_interval(
+            config.get("account_interval", "")
+        ),
         "enabled": config.get("enabled", True),
         "execution_mode": config.get("execution_mode", "fixed"),
         "range_start": config.get("range_start", ""),
@@ -189,6 +194,7 @@ def build_sign_task_config(
     random_seconds: int = _DEFAULT_TASK_FIELDS["random_seconds"],
     jitter_seconds: int = _DEFAULT_TASK_FIELDS["jitter_seconds"],
     sign_interval: int = _DEFAULT_TASK_FIELDS["sign_interval"],
+    account_interval: Optional[str] = _DEFAULT_TASK_FIELDS["account_interval"],
     chats: List[Dict[str, Any]] = _DEFAULT_TASK_FIELDS["chats"],
     execution_mode: str = _DEFAULT_TASK_FIELDS["execution_mode"],
     range_start: str = _DEFAULT_TASK_FIELDS["range_start"],
@@ -222,6 +228,7 @@ def build_sign_task_config(
         "random_seconds": random_seconds,
         "jitter_seconds": jitter_seconds,
         "sign_interval": sign_interval,
+        "account_interval": normalize_account_interval(account_interval),
         "chats": chats,
         "execution_mode": execution_mode,
         "range_start": range_start,
@@ -256,6 +263,7 @@ def resolve_update_field_values(
     random_seconds: Optional[int] = None,
     jitter_seconds: Optional[int] = None,
     sign_interval: Optional[int] = None,
+    account_interval: Optional[str] = None,
     execution_mode: Optional[str] = None,
     range_start: Optional[str] = None,
     range_end: Optional[str] = None,
@@ -292,6 +300,13 @@ def resolve_update_field_values(
         "sign_interval": sign_interval
         if sign_interval is not None
         else int(existing.get("sign_interval", _DEFAULT_TASK_FIELDS["sign_interval"])),
+        "account_interval": normalize_account_interval(
+            account_interval
+            if account_interval is not None
+            else existing.get(
+                "account_interval", _DEFAULT_TASK_FIELDS["account_interval"]
+            )
+        ),
         "chats": chats
         if chats is not None
         else list(existing.get("chats") or _DEFAULT_TASK_FIELDS["chats"]),

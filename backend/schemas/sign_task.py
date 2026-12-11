@@ -34,6 +34,7 @@ class SignTaskOut(BaseModel):
     random_seconds: int
     jitter_seconds: int = 0
     sign_interval: int
+    account_interval: str = ""
     enabled: bool
     last_run: Optional[LastRunInfo] = None
     execution_mode: Optional[str] = "fixed"

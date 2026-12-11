@@ -8,6 +8,7 @@ from backend.services.sign_task_config_build import (
     apply_account_rename_to_config,
     build_sign_task_config,
     next_task_group_id,
+    normalize_stored_task_fields,
     resolve_update_field_values,
 )
 
@@ -24,6 +25,66 @@ def test_build_sign_task_config_defaults():
     assert cfg["enabled"] is True
     assert cfg["retry_count"] == 3
     assert "last_run" not in cfg
+
+
+def test_build_sign_task_config_account_interval():
+    cfg = build_sign_task_config(
+        account_name="acc1",
+        account_names=["acc1", "acc2"],
+        sign_at="09:00",
+        account_interval=" 0300 - 0600 ",
+        chats=[{"chat_id": 1}],
+    )
+    assert cfg["account_interval"] == "300-600"
+
+    default_cfg = build_sign_task_config(
+        account_name="acc1",
+        account_names=["acc1"],
+        sign_at="09:00",
+        chats=[{"chat_id": 1}],
+    )
+    assert default_cfg["account_interval"] == ""
+
+    with pytest.raises(ValueError):
+        build_sign_task_config(
+            account_name="acc1",
+            account_names=["acc1", "acc2"],
+            sign_at="09:00",
+            account_interval="600-300",
+            chats=[{"chat_id": 1}],
+        )
+
+
+def test_normalize_stored_task_fields_account_interval():
+    assert normalize_stored_task_fields({})["account_interval"] == ""
+    assert (
+        normalize_stored_task_fields({"account_interval": "300-600"})[
+            "account_interval"
+        ]
+        == "300-600"
+    )
+    assert (
+        normalize_stored_task_fields({"account_interval": 0})["account_interval"] == ""
+    )
+    with pytest.raises(ValueError):
+        normalize_stored_task_fields({"account_interval": "abc"})
+
+
+def test_resolve_update_field_values_account_interval():
+    merged = resolve_update_field_values(
+        {"account_interval": "300"}, account_interval="300-600"
+    )
+    assert merged["account_interval"] == "300-600"
+
+    preserved = resolve_update_field_values({"account_interval": "300"})
+    assert preserved["account_interval"] == "300"
+
+    cleared = resolve_update_field_values(
+        {"account_interval": "300"}, account_interval=""
+    )
+    assert cleared["account_interval"] == ""
+
+    assert resolve_update_field_values({})["account_interval"] == ""
 
 
 def test_build_sign_task_config_with_last_run():

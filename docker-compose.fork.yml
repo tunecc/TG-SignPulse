@@ -1,0 +1,6 @@
+# tunecc fork 的测试镜像覆盖层，与上游 compose 叠加使用：
+#   docker compose -f docker-compose.yml -f docker-compose.fork.yml up -d
+# 分支镜像由 .github/workflows/fork-docker.yml 推送。
+services:
+  app:
+    image: ${TG_SIGNPULSE_IMAGE:-ghcr.io/tunecc/tg-signpulse:fork-tune-dev}

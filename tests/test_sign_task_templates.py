@@ -113,6 +113,24 @@ def test_template_private_fields_are_stripped(tmp_path):
     assert created["fields"] == {"sign_at": "09:00"}
 
 
+def test_sync_template_preserves_account_interval(tmp_path, real_task_service):
+    _write_task(
+        tmp_path,
+        "acc1",
+        "task_a",
+        template_id="tpl_interval",
+        account_interval="300",
+    )
+
+    synced = sync_template_to_tasks(
+        real_task_service,
+        {"id": "tpl_interval", "fields": {"account_interval": "300-600"}},
+    )
+
+    assert synced == [{"name": "task_a", "account_name": "acc1"}]
+    assert _read_task(tmp_path, "acc1", "task_a")["account_interval"] == "300-600"
+
+
 def test_sync_template_updates_only_referencing_tasks(tmp_path):
     _write_task(
         tmp_path,
