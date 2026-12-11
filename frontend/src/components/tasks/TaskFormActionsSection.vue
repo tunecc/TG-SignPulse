@@ -18,12 +18,18 @@ const props = withDefaults(
     stepNum: string
     /** 是否允许选用自定义插件（默认为 true）。 */
     allowCustomPlugin?: boolean
+    /** 是否展示自适应冷却调度选项（群发页不需要）。 */
+    showAdaptiveSchedule?: boolean
+    /** 延迟动作是否必须填写有效值（群发页需要）。 */
+    delayRequired?: boolean
     adaptiveScheduleEnabled?: boolean
     adaptiveSchedulePaddingSeconds?: number
     adaptiveSchedulePatterns?: string[]
   }>(),
   {
     allowCustomPlugin: true,
+    showAdaptiveSchedule: true,
+    delayRequired: false,
   },
 )
 
@@ -115,6 +121,7 @@ const onDrop = (targetIdx: number) => {
         :index="idx"
         :total="actions.length"
         :allow-custom-plugin="props.allowCustomPlugin"
+        :delay-required="props.delayRequired"
         :available-plugins="availablePlugins"
         :plugin-info="getPluginInfo(action.value)"
         :is-dragged="draggedIdx === idx"
@@ -139,7 +146,7 @@ const onDrop = (targetIdx: number) => {
     </div>
 
     <!-- 自适应动态冷却调度 (Adaptive Cooldown Rescheduling) -->
-    <div class="mt-4 pt-3 border-t border-[var(--sp-border)] space-y-3">
+    <div v-if="showAdaptiveSchedule" class="mt-4 pt-3 border-t border-[var(--sp-border)] space-y-3">
       <div class="flex items-center justify-between">
         <div class="flex flex-col">
           <span class="text-xs font-semibold text-[var(--sp-text)]">

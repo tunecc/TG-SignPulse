@@ -28,7 +28,7 @@ export type BroadcastEstimateInput = {
   messageDelay?: NumericRange | null
 }
 
-const MAX_ACCOUNT_INTERVAL_SECONDS = 86400
+export const MAX_ACCOUNT_INTERVAL_SECONDS = 86400
 
 function parsePositiveSeconds(text: string): number {
   const value = Number(text)

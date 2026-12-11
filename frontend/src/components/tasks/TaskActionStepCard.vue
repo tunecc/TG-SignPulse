@@ -12,6 +12,7 @@ import {
   Sparkles,
 } from '@lucide/vue'
 import CustomSelect from '../CustomSelect.vue'
+import DurationIntervalInput from '../DurationIntervalInput.vue'
 import TaskActionPluginConfig from './TaskActionPluginConfig.vue'
 import TaskActionReplyRules from './TaskActionReplyRules.vue'
 import type { TaskActionItem } from '../../lib/types'
@@ -27,6 +28,8 @@ const props = defineProps<{
   pluginInfo: PluginInfo | null
   isDragged: boolean
   isDragOver: boolean
+  /** 延迟动作是否必须填写有效值（群发页使用）。 */
+  delayRequired?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -94,19 +97,6 @@ const onDiceSelect = (val: string | number) => {
     props.action.value = str
   }
 }
-
-/** 延迟输入解析：固定秒数或 min-max 区间，空值不提示。 */
-const delayInfo = computed(() => {
-  if (props.action.type !== 'delay') return null
-  const text = props.action.value.trim()
-  if (!text) return { invalid: false, min: 0, max: 0 }
-  const match = text.match(/^(\d+(?:\.\d+)?)(?:\s*-\s*(\d+(?:\.\d+)?))?$/)
-  if (!match) return { invalid: true, min: 0, max: 0 }
-  const first = Number(match[1])
-  const second = match[2] === undefined ? first : Number(match[2])
-  if (!Number.isFinite(first) || !Number.isFinite(second)) return { invalid: true, min: 0, max: 0 }
-  return { invalid: false, min: Math.min(first, second), max: Math.max(first, second) }
-})
 
 function setSemanticAssist(key: 'semantic_button' | 'semantic_result', event: Event) {
   const enabled = (event.target as HTMLInputElement).checked
@@ -234,27 +224,16 @@ const hasActiveAdvancedOptions = computed(() =>
 
         <!-- 4. 延迟 -->
         <div v-else-if="action.type === 'delay'" class="space-y-1.5">
-          <input
+          <DurationIntervalInput
             v-model="action.value"
+            :id-prefix="`action-delay-${action.id}`"
+            :required="delayRequired"
             :aria-label="t('taskForm.inputDelay')"
-            :placeholder="t('taskForm.delayPlaceholder')"
-            class="ui-input !h-9 !text-xs !px-2 w-full"
-            :aria-invalid="delayInfo?.invalid || undefined"
           />
           <div class="text-[10px] text-[var(--sp-text-muted)] flex items-start gap-1 px-0.5 leading-relaxed">
             <span class="text-[var(--sp-info)] shrink-0">💡</span>
             <span>{{ t('taskForm.delayHint') }}</span>
           </div>
-          <p v-if="delayInfo?.invalid" class="text-[10px] text-[var(--sp-danger-text)] px-0.5">
-            {{ t('taskForm.delayInvalid') }}
-          </p>
-          <p v-else-if="delayInfo && delayInfo.max > 0" class="text-[10px] text-[var(--sp-accent-text)] px-0.5">
-            {{
-              delayInfo.min === delayInfo.max
-                ? t('taskForm.delayFixed', { seconds: delayInfo.min })
-                : t('taskForm.delayRange', { min: delayInfo.min, max: delayInfo.max })
-            }}
-          </p>
         </div>
 
         <!-- 5. 触发 Bot 命令 -->

@@ -15,6 +15,8 @@ import {
   X,
 } from '@lucide/vue'
 import CustomSelect from '../CustomSelect.vue'
+import DurationIntervalInput from '../DurationIntervalInput.vue'
+import TaskFormActionsSection from './TaskFormActionsSection.vue'
 import { useI18n } from '../../composables/useI18n'
 import { useToast } from '../../composables/useToast'
 import {
@@ -26,7 +28,8 @@ import {
   type ChatInfo,
 } from '../../lib/api'
 import { getAuthToken } from '../../lib/api/core'
-import { getLocalizedErrorMessage } from '../../lib/types'
+import { getLocalizedErrorMessage, type TaskActionItem } from '../../lib/types'
+import { nextActionId } from '../../lib/task-form-utils'
 import {
   buildBroadcastCreatePlans,
   buildBroadcastEstimate,
@@ -34,16 +37,12 @@ import {
   chatLabel,
   createDefaultBroadcastDraft,
   hasBroadcastTaskErrors,
-  normalizeBroadcastAccountInterval,
-  parseBroadcastMessageDelay,
   validateBroadcastTaskDraft,
   type BroadcastTaskDraft,
   type BroadcastTaskFieldErrors,
 } from '../../lib/broadcast-task-form'
 import {
   formatClockSeconds,
-  isValidAccountInterval,
-  parseAccountInterval,
   parseClockSeconds,
   type EstimatedTimeRange,
 } from '../../lib/task-broadcast-estimate'
@@ -69,6 +68,7 @@ const chatsLoading = ref(false)
 const chatListError = ref('')
 const submitting = ref(false)
 const showErrors = ref(false)
+const accountIntervalInputInvalid = ref(false)
 const submitSummary = ref<{ ok: number; failed: { chat: ChatInfo; message: string }[] } | null>(null)
 
 let searchTimer: ReturnType<typeof setTimeout> | null = null
@@ -102,47 +102,9 @@ const startTimeErrorText = computed(() => {
   if (!draft.startTime.trim()) return ''
   return parseClockSeconds(draft.startTime) === null ? t('broadcastTask.startTimeInvalid') : ''
 })
-const message1ErrorText = computed(() =>
-  showErrors.value && validationErrors.value.message1 ? t(validationErrors.value.message1) : '',
+const actionsErrorText = computed(() =>
+  showErrors.value && validationErrors.value.actions ? t(validationErrors.value.actions) : '',
 )
-const message2ErrorText = computed(() =>
-  showErrors.value && validationErrors.value.message2 ? t(validationErrors.value.message2) : '',
-)
-const accountIntervalErrorText = computed(() => {
-  if (showErrors.value && validationErrors.value.accountInterval) {
-    return t(validationErrors.value.accountInterval)
-  }
-  const normalized = normalizeBroadcastAccountInterval(draft.accountInterval)
-  if (!normalized) return ''
-  return isValidAccountInterval(normalized) ? '' : t('broadcastTask.accountIntervalInvalid')
-})
-const messageDelayErrorText = computed(() => {
-  if (showErrors.value && validationErrors.value.messageDelay) {
-    return t(validationErrors.value.messageDelay)
-  }
-  if (!draft.messageDelay.trim()) return ''
-  return parseBroadcastMessageDelay(draft.messageDelay) === null ? t('broadcastTask.messageDelayInvalid') : ''
-})
-
-const accountIntervalRange = computed(() => {
-  const normalized = normalizeBroadcastAccountInterval(draft.accountInterval)
-  if (!normalized || !isValidAccountInterval(normalized)) return null
-  try {
-    return parseAccountInterval(normalized)
-  } catch {
-    return null
-  }
-})
-
-const messageDelayRange = computed(() => parseBroadcastMessageDelay(draft.messageDelay))
-const messageDelayText = computed(() => {
-  const range = messageDelayRange.value
-  if (!range) return ''
-  if (range.min === range.max) {
-    return t('broadcastTask.messageDelayFixed', { seconds: range.min })
-  }
-  return t('broadcastTask.messageDelayRange', { min: range.min, max: range.max })
-})
 
 const estimate = computed(() => buildBroadcastEstimate(draft))
 const previews = computed(() => buildBroadcastTaskPreviews(draft))
@@ -245,10 +207,43 @@ const goBack = () => {
   emit('cancel')
 }
 
+const addAction = () => {
+  const action: TaskActionItem = {
+    id: nextActionId(),
+    type: 'send_text',
+    value: '',
+    aiPrompt: '',
+  }
+  draft.actions = [...draft.actions, action]
+}
+
+const removeAction = (index: number) => {
+  const next = [...draft.actions]
+  next.splice(index, 1)
+  draft.actions = next
+}
+
+const moveAction = (index: number, delta: number) => {
+  if (index + delta < 0 || index + delta >= draft.actions.length) return
+  const next = [...draft.actions]
+  const item = next[index]
+  next[index] = next[index + delta]
+  next[index + delta] = item
+  draft.actions = next
+}
+
+const reorderAction = (from: number, to: number) => {
+  if (from < 0 || from >= draft.actions.length || to < 0 || to >= draft.actions.length) return
+  const next = [...draft.actions]
+  const [item] = next.splice(from, 1)
+  next.splice(to, 0, item)
+  draft.actions = next
+}
+
 const submit = async () => {
   showErrors.value = true
   submitSummary.value = null
-  if (hasBroadcastTaskErrors(validationErrors.value)) {
+  if (hasBroadcastTaskErrors(validationErrors.value) || accountIntervalInputInvalid.value) {
     toast.error(t('broadcastTask.fixFields'))
     return
   }
@@ -589,72 +584,34 @@ onUnmounted(() => {
             <p v-if="startTimeErrorText" class="text-xs text-[var(--sp-danger-text)]">{{ startTimeErrorText }}</p>
           </div>
           <div class="space-y-1.5">
-            <label class="ui-label" for="broadcast-account-interval">{{ t('broadcastTask.accountInterval') }}</label>
-            <input
-              id="broadcast-account-interval"
+            <label class="ui-label">{{ t('broadcastTask.accountInterval') }}</label>
+            <DurationIntervalInput
               v-model="draft.accountInterval"
-              class="ui-input"
-              :placeholder="t('broadcastTask.accountIntervalPlaceholder')"
-              :aria-invalid="Boolean(accountIntervalErrorText)"
+              id-prefix="broadcast-account-interval"
+              allow-off
+              required
+              integer-only
+              :aria-label="t('broadcastTask.accountInterval')"
+              @invalid="accountIntervalInputInvalid = $event"
             />
             <p class="text-[10px] text-[var(--sp-text-muted)] leading-relaxed">{{ t('broadcastTask.accountIntervalHint') }}</p>
-            <p v-if="accountIntervalErrorText" class="text-xs text-[var(--sp-danger-text)]">{{ accountIntervalErrorText }}</p>
-            <p v-else-if="accountIntervalRange && accountIntervalRange.min !== accountIntervalRange.max" class="text-[10px] text-[var(--sp-accent-text)]">
-              {{ t('broadcastTask.accountIntervalRandom', { min: accountIntervalRange.min, max: accountIntervalRange.max }) }}
-            </p>
           </div>
         </div>
       </section>
 
-      <!-- 04 消息序列 -->
-      <section class="ui-form-section">
-        <div class="mb-4">
-          <div class="ui-form-step">
-            <span class="ui-form-step-num">04</span>
-            <h2 class="ui-form-step-title">{{ t('broadcastTask.sectionMessages') }}</h2>
-          </div>
-        </div>
-
-        <div class="space-y-3">
-          <div class="space-y-1.5">
-            <label class="ui-label" for="broadcast-message-1">{{ t('broadcastTask.message1') }}</label>
-            <textarea
-              id="broadcast-message-1"
-              v-model="draft.message1"
-              class="ui-input min-h-[72px] resize-y"
-              :placeholder="t('broadcastTask.message1Placeholder')"
-              :aria-invalid="Boolean(message1ErrorText)"
-            />
-            <p v-if="message1ErrorText" class="text-xs text-[var(--sp-danger-text)]">{{ message1ErrorText }}</p>
-          </div>
-
-          <div class="space-y-1.5">
-            <label class="ui-label" for="broadcast-message-delay">{{ t('broadcastTask.messageDelay') }}</label>
-            <input
-              id="broadcast-message-delay"
-              v-model="draft.messageDelay"
-              class="ui-input"
-              :placeholder="t('broadcastTask.messageDelayPlaceholder')"
-              :aria-invalid="Boolean(messageDelayErrorText)"
-            />
-            <p class="text-[10px] text-[var(--sp-text-muted)] leading-relaxed">{{ t('broadcastTask.messageDelayHint') }}</p>
-            <p v-if="messageDelayErrorText" class="text-xs text-[var(--sp-danger-text)]">{{ messageDelayErrorText }}</p>
-            <p v-else-if="messageDelayText" class="text-[10px] text-[var(--sp-accent-text)]">{{ messageDelayText }}</p>
-          </div>
-
-          <div class="space-y-1.5">
-            <label class="ui-label" for="broadcast-message-2">{{ t('broadcastTask.message2') }}</label>
-            <textarea
-              id="broadcast-message-2"
-              v-model="draft.message2"
-              class="ui-input min-h-[72px] resize-y"
-              :placeholder="t('broadcastTask.message2Placeholder')"
-              :aria-invalid="Boolean(message2ErrorText)"
-            />
-            <p v-if="message2ErrorText" class="text-xs text-[var(--sp-danger-text)]">{{ message2ErrorText }}</p>
-          </div>
-        </div>
-      </section>
+      <!-- 04 动作序列：复用原生任务表单的完整动作编辑器 -->
+      <TaskFormActionsSection
+        :actions="draft.actions"
+        step-num="04"
+        :allow-custom-plugin="true"
+        :show-adaptive-schedule="false"
+        :delay-required="true"
+        @add="addAction"
+        @remove="removeAction"
+        @move="moveAction"
+        @reorder="reorderAction"
+      />
+      <p v-if="actionsErrorText" class="-mt-2 text-xs text-[var(--sp-danger-text)]">{{ actionsErrorText }}</p>
 
       <!-- 05 创建预览 -->
       <section class="ui-form-section">

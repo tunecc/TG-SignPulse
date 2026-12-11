@@ -5,6 +5,7 @@
  */
 import { computed, ref, useTemplateRef } from 'vue'
 import CustomSelect from '../CustomSelect.vue'
+import DurationIntervalInput from '../DurationIntervalInput.vue'
 import TaskScheduleFields from './TaskScheduleFields.vue'
 import { buildScheduleCron, scheduleFields } from '../../lib/task-schedule'
 import type { TaskSchedule } from '../../lib/task-schedule'
@@ -47,6 +48,7 @@ const { t } = useI18n()
 
 const taskNameError = ref('')
 const tagsError = ref('')
+const accountIntervalInputInvalid = ref(false)
 
 const scheduleTrigger = computed(() => {
   const cron = buildScheduleCron(schedule.value)
@@ -161,7 +163,7 @@ const validate = (): boolean => {
   syncTagsFromInput()
   validateTaskName()
   const validSchedule = scheduleFieldsRef.value?.validate() ?? true
-  return !taskNameError.value && validSchedule && !tagsError.value && !accountIntervalError.value
+  return !taskNameError.value && validSchedule && !tagsError.value && !accountIntervalError.value && !accountIntervalInputInvalid.value
 }
 
 defineExpose({ syncTagsFromInput, validate })
@@ -214,21 +216,18 @@ defineExpose({ syncTagsFromInput, validate })
       </div>
 
       <div class="space-y-1.5">
-        <label class="ui-label-strong" for="task-form-account-interval">{{ t('taskForm.accountInterval') }}</label>
-        <input
-          id="task-form-account-interval"
+        <label class="ui-label-strong">{{ t('taskForm.accountInterval') }}</label>
+        <DurationIntervalInput
           v-model="accountInterval"
-          :placeholder="t('taskForm.accountIntervalPlaceholder')"
-          class="ui-input"
-          :class="accountIntervalError ? '!border-[var(--sp-danger)]' : ''"
-          :aria-invalid="!!accountIntervalError"
-          aria-describedby="task-form-account-interval-hint"
+          id-prefix="task-form-account-interval"
+          allow-off
+          required
+          integer-only
+          :aria-label="t('taskForm.accountInterval')"
+          @invalid="accountIntervalInputInvalid = $event"
         />
         <p id="task-form-account-interval-hint" class="text-[11px] text-[var(--sp-text-secondary)]">
           {{ t('taskForm.accountIntervalHint') }}
-        </p>
-        <p v-if="accountIntervalError" class="text-[11px] text-[var(--sp-danger-text)]" role="alert">
-          {{ accountIntervalError }}
         </p>
       </div>
 

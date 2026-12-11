@@ -1,7 +1,8 @@
 /**
- * 群发任务表单：字段、预估、按会话创建与校验。
+ * 群发任务表单：字段、动作编辑器、结构化间隔、预估、按会话创建与校验。
  */
 import { mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mockI18nPassthrough } from './composable-test-utils'
 import { useAuthStore } from '../stores/auth'
@@ -11,6 +12,7 @@ const api = vi.hoisted(() => ({
   getAccountChats: vi.fn(),
   searchAccountChats: vi.fn(),
   createSignTask: vi.fn(),
+  getPlugins: vi.fn(),
 }))
 
 const toast = vi.hoisted(() => ({
@@ -29,6 +31,8 @@ vi.mock('../composables/useToast', () => ({
 }))
 
 import BroadcastTaskForm from '../components/tasks/BroadcastTaskForm.vue'
+import DurationIntervalInput from '../components/DurationIntervalInput.vue'
+import TaskFormActionsSection from '../components/tasks/TaskFormActionsSection.vue'
 
 const accounts = Array.from({ length: 10 }, (_, index) => ({ name: `acc${index + 1}` }))
 const chats = [
@@ -50,6 +54,16 @@ const selectChat = async (wrapper: ReturnType<typeof mountForm>, title: string) 
   await label!.find('input[type="checkbox"]').setValue(true)
 }
 
+const findDurationInput = (wrapper: ReturnType<typeof mountForm>, idPrefix: string) =>
+  wrapper
+    .findAllComponents(DurationIntervalInput)
+    .find((item) => item.props('idPrefix') === idPrefix)
+
+const findDelayInput = (wrapper: ReturnType<typeof mountForm>) =>
+  wrapper
+    .findAllComponents(DurationIntervalInput)
+    .find((item) => String(item.props('idPrefix')).startsWith('action-delay-'))
+
 describe('BroadcastTaskForm', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -58,20 +72,21 @@ describe('BroadcastTaskForm', () => {
     api.getAccountChats.mockResolvedValue(chats)
     api.searchAccountChats.mockResolvedValue({ items: [] })
     api.createSignTask.mockResolvedValue({})
+    api.getPlugins.mockResolvedValue([])
   })
 
-  it('包含群发所需字段，默认全选账号且没有时间范围模式', async () => {
+  it('包含群发所需字段与原生动作编辑器，默认全选账号', async () => {
     const wrapper = mountForm()
     await flushPromises()
 
     expect(wrapper.find('#broadcast-start-time').exists()).toBe(true)
-    expect(wrapper.find('#broadcast-account-interval').exists()).toBe(true)
-    expect(wrapper.find('#broadcast-message-1').exists()).toBe(true)
-    expect(wrapper.find('#broadcast-message-2').exists()).toBe(true)
-    expect(wrapper.find('#broadcast-message-delay').exists()).toBe(true)
+    expect(findDurationInput(wrapper, 'broadcast-account-interval')).toBeTruthy()
+    expect(wrapper.findComponent(TaskFormActionsSection).exists()).toBe(true)
+    expect(wrapper.findAll('input[aria-label="taskForm.inputText"]').length).toBe(2)
+    expect(findDelayInput(wrapper)?.props('modelValue')).toBe('10-30')
     expect(wrapper.text()).toContain('broadcastTask.selectedAccounts')
     expect(wrapper.text()).toContain('"count":10')
-    expect(wrapper.text()).not.toContain('range')
+    expect(wrapper.find('#broadcast-message-1').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -79,9 +94,13 @@ describe('BroadcastTaskForm', () => {
     const wrapper = mountForm()
     await flushPromises()
 
-    await wrapper.find('#broadcast-account-interval').setValue('600')
-    await wrapper.find('#broadcast-message-delay').setValue('60-120')
-    await flushPromises()
+    const interval = findDurationInput(wrapper, 'broadcast-account-interval')
+    expect(interval).toBeTruthy()
+    interval!.vm.$emit('update:modelValue', '600')
+    const delay = findDelayInput(wrapper)
+    expect(delay).toBeTruthy()
+    delay!.vm.$emit('update:modelValue', '60-120')
+    await nextTick()
 
     expect(wrapper.text()).toContain('09:30')
     expect(wrapper.text()).toContain('09:31')
@@ -89,17 +108,19 @@ describe('BroadcastTaskForm', () => {
     wrapper.unmount()
   })
 
-  it('按会话创建独立任务并提交正确 payload', async () => {
+  it('按会话创建独立任务并提交动作序列 payload', async () => {
     const wrapper = mountForm()
     await flushPromises()
 
-    await wrapper.find('#broadcast-account-interval').setValue('600')
-    await wrapper.find('#broadcast-message-1').setValue('第一条')
-    await wrapper.find('#broadcast-message-2').setValue('第二条')
-    await wrapper.find('#broadcast-message-delay').setValue('60')
+    findDurationInput(wrapper, 'broadcast-account-interval')!.vm.$emit('update:modelValue', '600')
+    findDelayInput(wrapper)!.vm.$emit('update:modelValue', '60')
+    const messages = wrapper.findAll('input[aria-label="taskForm.inputText"]')
+    await messages[0].setValue('第一条')
+    await messages[1].setValue('第二条')
     await selectChat(wrapper, '群 A')
     await selectChat(wrapper, '群 B')
     await selectChat(wrapper, '群 C')
+    await nextTick()
 
     expect(wrapper.findAll('[data-testid="broadcast-selected-chat"]').length).toBe(3)
     expect(wrapper.text()).toContain('broadcastTask.selectedChats')
@@ -125,6 +146,21 @@ describe('BroadcastTaskForm', () => {
     wrapper.unmount()
   })
 
+  it('可以添加额外动作', async () => {
+    const wrapper = mountForm()
+    await flushPromises()
+
+    const addButton = wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('taskForm.addAction'))
+    expect(addButton).toBeTruthy()
+    await addButton!.trigger('click')
+    await nextTick()
+
+    expect(wrapper.findAll('input[aria-label="taskForm.inputText"]').length).toBe(3)
+    wrapper.unmount()
+  })
+
   it('没有账号或消息时阻止提交', async () => {
     const wrapper = mountForm()
     await flushPromises()
@@ -135,6 +171,33 @@ describe('BroadcastTaskForm', () => {
     expect(clearAll).toBeTruthy()
     await clearAll!.trigger('click')
     await flushPromises()
+
+    await wrapper.find('[data-testid="broadcast-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(toast.error).toHaveBeenCalled()
+    expect(api.createSignTask).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('账号间隔非法时阻止提交', async () => {
+    const wrapper = mountForm()
+    await flushPromises()
+
+    const messages = wrapper.findAll('input[aria-label="taskForm.inputText"]')
+    await messages[0].setValue('第一条')
+    await messages[1].setValue('第二条')
+    await selectChat(wrapper, '群 A')
+
+    const interval = findDurationInput(wrapper, 'broadcast-account-interval')
+    const fixedButton = interval!
+      .findAll('button')
+      .find((button) => button.text().includes('durationInput.fixed'))
+    expect(fixedButton).toBeTruthy()
+    await fixedButton!.trigger('click')
+    await nextTick()
+    await wrapper.find('#broadcast-account-interval-value').setValue('90000')
+    await nextTick()
 
     await wrapper.find('[data-testid="broadcast-submit"]').trigger('click')
     await flushPromises()

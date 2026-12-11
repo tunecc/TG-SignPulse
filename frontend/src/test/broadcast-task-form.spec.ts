@@ -8,14 +8,35 @@ import {
   createDefaultBroadcastDraft,
   hasBroadcastTaskErrors,
   normalizeBroadcastAccountInterval,
-  parseBroadcastMessageDelay,
+  parseBroadcastDelayValue,
   sanitizeTaskNamePart,
   validateBroadcastTaskDraft,
   type BroadcastTaskDraft,
 } from '../lib/broadcast-task-form'
 import type { ChatInfo } from '../lib/api'
+import type { TaskActionItem } from '../lib/types'
 
 const chat = (id: number, title: string): ChatInfo => ({ id, title, type: 'channel' })
+
+const sendText = (id: number, value: string): TaskActionItem => ({
+  id,
+  type: 'send_text',
+  value,
+  aiPrompt: '',
+})
+
+const delayAction = (id: number, value: string): TaskActionItem => ({
+  id,
+  type: 'delay',
+  value,
+  aiPrompt: '',
+})
+
+const defaultActions = (): TaskActionItem[] => [
+  sendText(1, '第一条'),
+  delayAction(2, '60'),
+  sendText(3, '第二条'),
+]
 
 function draft(overrides: Partial<BroadcastTaskDraft> = {}): BroadcastTaskDraft {
   return {
@@ -23,9 +44,7 @@ function draft(overrides: Partial<BroadcastTaskDraft> = {}): BroadcastTaskDraft 
     chats: [chat(-1001, '群 A')],
     startTime: '08:00',
     accountInterval: '600',
-    message1: '第一条',
-    message2: '第二条',
-    messageDelay: '60',
+    actions: defaultActions(),
     chatSourceAccount: 'A',
     ...overrides,
   }
@@ -47,13 +66,13 @@ describe('broadcast-task-form', () => {
     expect(sanitizeTaskNamePart(' a/b\\c  d ')).toBe('a_b_c_d')
   })
 
-  it('解析消息等待：固定值、区间、非法值', () => {
-    expect(parseBroadcastMessageDelay('30')).toEqual({ min: 30, max: 30 })
-    expect(parseBroadcastMessageDelay('30 - 90')).toEqual({ min: 30, max: 90 })
-    expect(parseBroadcastMessageDelay('')).toBeNull()
-    expect(parseBroadcastMessageDelay('-1')).toBeNull()
-    expect(parseBroadcastMessageDelay('a-b')).toBeNull()
-    expect(parseBroadcastMessageDelay('90-30')).toEqual({ min: 30, max: 90 })
+  it('解析动作延迟：固定值、区间、非法值', () => {
+    expect(parseBroadcastDelayValue('30')).toEqual({ min: 30, max: 30 })
+    expect(parseBroadcastDelayValue('30 - 90')).toEqual({ min: 30, max: 90 })
+    expect(parseBroadcastDelayValue('')).toBeNull()
+    expect(parseBroadcastDelayValue('-1')).toBeNull()
+    expect(parseBroadcastDelayValue('a-b')).toBeNull()
+    expect(parseBroadcastDelayValue('90-30')).toBeNull()
   })
 
   it('规范化账号间隔', () => {
@@ -67,27 +86,37 @@ describe('broadcast-task-form', () => {
     const missing = validateBroadcastTaskDraft(draft({
       accountNames: [],
       chats: [],
-      message1: '',
-      message2: '',
+      actions: [],
       startTime: '25:00',
       accountInterval: '600-300',
-      messageDelay: 'abc',
     }))
     expect(missing.accounts).toBeTruthy()
     expect(missing.chats).toBeTruthy()
-    expect(missing.message1).toBeTruthy()
-    expect(missing.message2).toBeTruthy()
+    expect(missing.actions).toBeTruthy()
     expect(missing.startTime).toBeTruthy()
     expect(missing.accountInterval).toBeTruthy()
-    expect(missing.messageDelay).toBeTruthy()
 
     expect(validateBroadcastTaskDraft(draft({ accountNames: ['*'] })).accounts).toBeTruthy()
   })
 
-  it('空账号间隔与空消息等待视为未启用', () => {
+  it('校验空发送文本与非法延迟', () => {
+    expect(validateBroadcastTaskDraft(draft({
+      actions: [sendText(1, '  ')],
+    })).actions).toBeTruthy()
+
+    expect(validateBroadcastTaskDraft(draft({
+      actions: [sendText(1, '正常'), delayAction(2, 'abc')],
+    })).actions).toBeTruthy()
+
+    expect(validateBroadcastTaskDraft(draft({
+      actions: [sendText(1, '正常'), delayAction(2, '90-30')],
+    })).actions).toBeTruthy()
+  })
+
+  it('空账号间隔与无延迟动作视为未启用', () => {
     expect(hasBroadcastTaskErrors(validateBroadcastTaskDraft(draft({
       accountInterval: '',
-      messageDelay: '',
+      actions: [sendText(1, '第一条'), sendText(2, '第二条')],
     })))).toBe(false)
     expect(buildBroadcastEstimate(draft({ accountInterval: '' }))).toBeNull()
   })
@@ -96,7 +125,7 @@ describe('broadcast-task-form', () => {
     const estimate = buildBroadcastEstimate(draft({
       accountNames: Array.from({ length: 10 }, (_, i) => `acc${i + 1}`),
       accountInterval: '600',
-      messageDelay: '60',
+      actions: defaultActions(),
     }))
     expect(estimate).not.toBeNull()
     expect(estimate!.lastAccountStart).toMatchObject({ min: 34200, max: 34200, fixed: true })
@@ -107,11 +136,21 @@ describe('broadcast-task-form', () => {
     const estimate = buildBroadcastEstimate(draft({
       accountNames: Array.from({ length: 10 }, (_, i) => `acc${i + 1}`),
       accountInterval: '300-600',
-      messageDelay: '30-90',
+      actions: [sendText(1, '第一条'), delayAction(2, '30-90'), sendText(3, '第二条')],
     }))
     expect(estimate).not.toBeNull()
     expect(estimate!.lastAccountStart).toMatchObject({ min: 31500, max: 34200, fixed: false })
     expect(estimate!.lastMessage).toMatchObject({ min: 31530, max: 34290, fixed: false })
+  })
+
+  it('没有延迟时最后一条消息时间等于最后账号开始时间', () => {
+    const estimate = buildBroadcastEstimate(draft({
+      accountNames: Array.from({ length: 10 }, (_, i) => `acc${i + 1}`),
+      accountInterval: '600',
+      actions: [sendText(1, '第一条'), sendText(2, '第二条')],
+    }))
+    expect(estimate).not.toBeNull()
+    expect(estimate!.lastMessage).toMatchObject({ min: 34200, max: 34200, fixed: true })
   })
 
   it('按会话生成独立任务与 payload', () => {
@@ -137,8 +176,26 @@ describe('broadcast-task-form', () => {
     ])
   })
 
-  it('没有消息等待时不生成 delay', () => {
-    const plans = buildBroadcastCreatePlans(draft({ messageDelay: '' }))
+  it('按动作编辑器顺序生成任意动作序列', () => {
+    const plans = buildBroadcastCreatePlans(draft({
+      actions: [
+        sendText(1, '开场'),
+        delayAction(2, '5-10'),
+        { id: 3, type: 'send_dice', value: '🎲', aiPrompt: '' },
+        { id: 4, type: 'send_text', value: '收尾', aiPrompt: '' },
+      ],
+    }))
+    expect(plans[0].payload.chats[0].actions).toEqual([
+      { action: 1, text: '开场' },
+      { action: 2, dice: '🎲', delay: '5-10' },
+      { action: 1, text: '收尾' },
+    ])
+  })
+
+  it('没有延迟动作时不生成 delay', () => {
+    const plans = buildBroadcastCreatePlans(draft({
+      actions: [sendText(1, '第一条'), sendText(2, '第二条')],
+    }))
     expect(plans[0].payload.chats[0].actions).toEqual([
       { action: 1, text: '第一条' },
       { action: 1, text: '第二条' },
@@ -152,11 +209,13 @@ describe('broadcast-task-form', () => {
     expect(previews.map((p) => p.name)).toEqual(plans.map((p) => p.name))
   })
 
-  it('默认草稿使用第一个账号作为会话来源', () => {
+  it('默认草稿使用第一个账号作为会话来源，并提供两条消息加延迟', () => {
     const value = createDefaultBroadcastDraft(['acc1', 'acc2'])
     expect(value.accountNames).toEqual(['acc1', 'acc2'])
     expect(value.chatSourceAccount).toBe('acc1')
     expect(value.startTime).toBe('08:00')
+    expect(value.actions.map((action) => action.type)).toEqual(['send_text', 'delay', 'send_text'])
+    expect(value.actions[1].value).toBe('10-30')
   })
 
   it('会话标签优先使用标题', () => {

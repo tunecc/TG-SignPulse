@@ -6,12 +6,13 @@
  */
 import type { ChatInfo, CreateSignTaskRequest, SignTaskChat } from './api'
 import type { RawTaskAction, TaskActionItem } from './types'
-import { buildActions } from './task-form-utils'
+import { buildActions, nextActionId } from './task-form-utils'
 import {
   estimateBroadcast,
   isValidAccountInterval,
   parseAccountInterval,
   parseClockSeconds,
+  sumSendDelayRange,
   type BroadcastEstimate,
   type NumericRange,
 } from './task-broadcast-estimate'
@@ -23,16 +24,14 @@ export type BroadcastTaskDraft = {
   startTime: string
   /** 账号间隔：空、固定秒数或 min-max */
   accountInterval: string
-  message1: string
-  message2: string
-  /** 两条消息之间的等待：空、固定秒数或 min-max */
-  messageDelay: string
+  /** 动作序列，复用原生任务表单的动作编辑器 */
+  actions: TaskActionItem[]
   /** 用于搜索/加载会话的账号 */
   chatSourceAccount: string
 }
 
 export type BroadcastTaskFieldErrors = Partial<
-  Record<'accounts' | 'chats' | 'startTime' | 'accountInterval' | 'message1' | 'message2' | 'messageDelay', string>
+  Record<'accounts' | 'chats' | 'startTime' | 'accountInterval' | 'actions', string>
 >
 
 export type BroadcastTaskPreview = {
@@ -90,8 +89,8 @@ export function normalizeBroadcastAccountInterval(raw: string | null | undefined
   return text.replace(/\s+/g, '')
 }
 
-/** 解析消息等待；只接受非负数字或 min-max，非法返回 null。 */
-export function parseBroadcastMessageDelay(raw: string | null | undefined): NumericRange | null {
+/** 解析动作延迟；只接受非负数字或 min-max，最大值小于最小值视为非法。 */
+export function parseBroadcastDelayValue(raw: string | null | undefined): NumericRange | null {
   const text = String(raw ?? '').trim()
   if (!text) return null
   const match = text.match(/^(\d+(?:\.\d+)?)(?:\s*-\s*(\d+(?:\.\d+)?))?$/)
@@ -99,7 +98,8 @@ export function parseBroadcastMessageDelay(raw: string | null | undefined): Nume
   const first = Number(match[1])
   const second = match[2] === undefined ? first : Number(match[2])
   if (!Number.isFinite(first) || !Number.isFinite(second)) return null
-  return { min: Math.min(first, second), max: Math.max(first, second) }
+  if (second < first) return null
+  return { min: first, max: second }
 }
 
 export function validateBroadcastTaskDraft(draft: BroadcastTaskDraft): BroadcastTaskFieldErrors {
@@ -124,15 +124,30 @@ export function validateBroadcastTaskDraft(draft: BroadcastTaskDraft): Broadcast
     errors.accountInterval = 'broadcastTask.errors.accountIntervalInvalid'
   }
 
-  if (!draft.message1.trim()) {
-    errors.message1 = 'broadcastTask.errors.message1Required'
-  }
-  if (!draft.message2.trim()) {
-    errors.message2 = 'broadcastTask.errors.message2Required'
-  }
-
-  if (draft.messageDelay.trim() && parseBroadcastMessageDelay(draft.messageDelay) === null) {
-    errors.messageDelay = 'broadcastTask.errors.messageDelayInvalid'
+  if (draft.actions.length === 0) {
+    errors.actions = 'broadcastTask.errors.actionsRequired'
+  } else if (
+    draft.actions.some(
+      (action) =>
+        (action.type === 'send_text' || action.type === 'click_text_button') &&
+        !action.value.trim(),
+    )
+  ) {
+    errors.actions = 'broadcastTask.errors.sendTextRequired'
+  } else if (
+    draft.actions.some(
+      (action) => action.type === 'delay' && parseBroadcastDelayValue(action.value) === null,
+    )
+  ) {
+    errors.actions = 'broadcastTask.errors.delayInvalid'
+  } else if (
+    draft.actions.some(
+      (action) =>
+        action.type === 'custom_plugin' &&
+        !(action.value || action.plugin_name || '').trim(),
+    )
+  ) {
+    errors.actions = 'broadcastTask.errors.pluginRequired'
   }
 
   return errors
@@ -152,27 +167,15 @@ export function buildBroadcastEstimate(draft: BroadcastTaskDraft): BroadcastEsti
     startTime: draft.startTime,
     accountCount: draft.accountNames.filter(Boolean).length,
     accountInterval: normalized,
-    messageDelay: parseBroadcastMessageDelay(draft.messageDelay),
+    messageDelay: sumSendDelayRange(draft.actions),
   })
-}
-
-export function buildBroadcastActionItems(draft: BroadcastTaskDraft): TaskActionItem[] {
-  const items: TaskActionItem[] = [
-    { id: 1, type: 'send_text', value: draft.message1.trim(), aiPrompt: '' },
-  ]
-  const delayText = draft.messageDelay.trim()
-  if (delayText) {
-    items.push({ id: 2, type: 'delay', value: delayText, aiPrompt: '' })
-  }
-  items.push({ id: 3, type: 'send_text', value: draft.message2.trim(), aiPrompt: '' })
-  return items
 }
 
 export function buildBroadcastChat(
   chat: ChatInfo,
   draft: BroadcastTaskDraft,
 ): SignTaskChat {
-  const actions = buildActions(buildBroadcastActionItems(draft)) as RawTaskAction[]
+  const actions = buildActions(draft.actions) as RawTaskAction[]
   return {
     chat_id: chat.id,
     name: chatLabel(chat),
@@ -225,6 +228,15 @@ export function buildBroadcastTaskPreviews(draft: BroadcastTaskDraft): Broadcast
   return draft.chats.map((chat) => ({ chat, name: buildBroadcastTaskName(chat, used) }))
 }
 
+/** 默认动作序列：发送文本 → 等待 10–30 秒 → 发送文本。 */
+export function createDefaultBroadcastActions(): TaskActionItem[] {
+  return [
+    { id: nextActionId(), type: 'send_text', value: '', aiPrompt: '' },
+    { id: nextActionId(), type: 'delay', value: '10-30', aiPrompt: '' },
+    { id: nextActionId(), type: 'send_text', value: '', aiPrompt: '' },
+  ]
+}
+
 /** 默认草稿：账号默认全选，开始时间 08:00。 */
 export function createDefaultBroadcastDraft(accountNames: string[] = []): BroadcastTaskDraft {
   const accounts = [...accountNames]
@@ -233,9 +245,7 @@ export function createDefaultBroadcastDraft(accountNames: string[] = []): Broadc
     chats: [],
     startTime: '08:00',
     accountInterval: '',
-    message1: '',
-    message2: '',
-    messageDelay: '10-30',
+    actions: createDefaultBroadcastActions(),
     chatSourceAccount: accounts[0] || '',
   }
 }
