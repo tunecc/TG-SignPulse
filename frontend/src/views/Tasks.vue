@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, watch, computed, markRaw } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Plus, Radio, Clock, Shuffle, X, Zap } from '@lucide/vue'
+import { Plus, Radio, Clock, Shuffle, X, Zap, Megaphone } from '@lucide/vue'
 import { listSignTasks } from '../lib/api'
 import { withToken } from '../lib/api/core'
 import { fetchFreshQuery } from '../lib/query-client'
@@ -459,6 +459,9 @@ const openLogs = (task: TaskUiItem, tab: 'history' | 'hits' | null = null, accou
           </div>
           <button type="button" class="ui-btn-secondary !text-xs !px-3 !py-2 cursor-pointer" @click="showSharedTemplates = true">
             {{ t('sharedTemplates.title') }}
+          </button>
+          <button type="button" class="ui-btn-secondary !text-xs !px-3 !py-2 inline-flex items-center gap-1 cursor-pointer" @click="router.push({ name: 'broadcast-task-create' })">
+            <Megaphone class="w-3.5 h-3.5" /> {{ t('tasks.newBroadcastTask') }}
           </button>
           <button type="button" class="ui-btn-primary !text-xs !px-3 !py-2 cursor-pointer" @click="openAddBlank">
             <Plus class="w-3.5 h-3.5" /> {{ t('taskModal.addTitle') }}
