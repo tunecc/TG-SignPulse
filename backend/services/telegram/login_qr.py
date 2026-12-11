@@ -677,7 +677,9 @@ class TelegramQrLoginMixin:
 
                 result = await client.invoke(
                     raw.functions.auth.ExportLoginToken(
-                        api_id=api_id, api_hash=api_hash, except_ids=[]
+                        api_id=api_id_value,
+                        api_hash=api_hash_value,
+                        except_ids=[],
                     )
                 )
 
