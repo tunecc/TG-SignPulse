@@ -210,6 +210,30 @@ async def test_task_budget_covers_reply_retries(monkeypatch):
     assert state["task_timeout"] >= 90 * 4 + 10 * 3 + 25 * 4
 
 
+@pytest.mark.asyncio
+async def test_task_budget_covers_action_delay(monkeypatch):
+    from unittest.mock import Mock
+
+    from backend.services.sign_task_runner import _runner_prepare_execution
+
+    monkeypatch.setattr(runtime_settings, "_global_settings", lambda: {})
+    state = {
+        "svc": Mock(),
+        "account_name": "dahao",
+        "task_name": "delay task",
+        "raw_task_cfg": {
+            "chats": [
+                {
+                    "chat_id": 1,
+                    "actions": [{"action": 1, "text": "/sign", "delay": "300-900"}],
+                }
+            ]
+        },
+    }
+    await _runner_prepare_execution(state)
+    assert state["task_timeout"] >= 900 + 90 + 5
+
+
 @pytest.mark.parametrize("steps", [False, True])
 def test_explicit_retry_configuration_and_timeout_floor(monkeypatch, steps):
     monkeypatch.setenv("SIGN_TASK_REPLY_TIMEOUT", "200")

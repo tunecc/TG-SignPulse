@@ -378,6 +378,74 @@ async def test_action_node_uses_three_minute_outer_budget_for_ninety_second_acti
     assert observed_timeouts == [180.0]
 
 
+@pytest.mark.asyncio
+async def test_action_delay_extends_outer_budget(monkeypatch):
+    """动作前的随机延迟不能计入动作自身的超时窗口。"""
+    from types import SimpleNamespace
+
+    graph = ExecutionGraph(
+        entry_node_id="action",
+        nodes={
+            "action": ActionNode(
+                id="action",
+                timeout_seconds=90.0,
+                next_node_id=TERMINAL_COMPLETE_ID,
+                metadata={"raw_action": SimpleNamespace(delay="300-900")},
+            )
+        },
+    )
+    observed_timeouts = []
+    original_wait_for = asyncio.wait_for
+
+    async def capture_wait_for(awaitable, timeout):
+        observed_timeouts.append(timeout)
+        return await original_wait_for(awaitable, timeout=timeout)
+
+    monkeypatch.setattr(asyncio, "wait_for", capture_wait_for)
+
+    result = await PulseFlowEngine().run(
+        graph,
+        ScopedFlowContext(),
+        lambda node, context: _success_outcome(node),
+    )
+
+    assert result["status"] == "success"
+    assert observed_timeouts == [180.0 + 900.0]
+
+
+@pytest.mark.asyncio
+async def test_delay_node_extends_outer_budget(monkeypatch):
+    """长延迟节点本身也不能被 180 秒外层预算截断。"""
+    graph = ExecutionGraph(
+        entry_node_id="delay",
+        nodes={
+            "delay": DelayNode(
+                id="delay",
+                seconds=517.0,
+                next_node_id=TERMINAL_COMPLETE_ID,
+            )
+        },
+    )
+    observed_timeouts = []
+    original_wait_for = asyncio.wait_for
+
+    async def capture_wait_for(awaitable, timeout):
+        observed_timeouts.append(timeout)
+        return await original_wait_for(awaitable, timeout=timeout)
+
+    monkeypatch.setattr(asyncio, "wait_for", capture_wait_for)
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+
+    result = await PulseFlowEngine().run(
+        graph,
+        ScopedFlowContext(),
+        lambda node, context: _success_outcome(node),
+    )
+
+    assert result["status"] == "success"
+    assert observed_timeouts == [180.0 + 517.0]
+
+
 async def _success_outcome(node):
     return StepOutcome(node_id=node.id, status=NodeStatus.SUCCESS)
 

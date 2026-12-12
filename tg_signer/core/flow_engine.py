@@ -32,6 +32,7 @@ from tg_signer.core.flow_models import (
     TargetMessage,
     TerminalPolicy,
     WaitEventNode,
+    node_delay_upper_bound,
     redact_sensitive_value,
 )
 from tg_signer.core.timeout_defaults import (
@@ -55,6 +56,15 @@ from tg_signer.semantic.action_policy import (
 )
 
 logger = logging.getLogger("tg_signer.flow_engine")
+
+
+def _executor_action_interval(executor: Any) -> float:
+    """读取执行器绑定的账号动作间隔，用于延迟未显式配置时的预算兜底。"""
+    chat = getattr(executor, "chat", None)
+    try:
+        return max(0.0, float(getattr(chat, "action_interval", None) or 0.0))
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def normalize_text_for_matching(text: str) -> str:
@@ -386,24 +396,31 @@ class PulseFlowEngine:
                             if timeout_sec >= DEFAULT_ACTION_TIMEOUT_SECONDS
                             else timeout_sec
                         )
+                        fallback_interval = _executor_action_interval(executor)
                         if isinstance(node, WaitEventNode):
                             action = graph.nodes.get(
                                 node.action_node_id
                             ) or ctx.system.get("last_action_node")
-                            resend_timeout = (
-                                float(
+                            if action is not None:
+                                resend_timeout = float(
                                     action.timeout_seconds
                                     or DEFAULT_ACTION_TIMEOUT_SECONDS
+                                ) + node_delay_upper_bound(
+                                    action, fallback_interval=fallback_interval
                                 )
-                                if action
-                                else DEFAULT_ACTION_TIMEOUT_SECONDS
-                            )
+                            else:
+                                resend_timeout = DEFAULT_ACTION_TIMEOUT_SECONDS
                             # 每次重试均有独立回复窗口，另预留发送和间隔时间。
                             wait_for_timeout = (
                                 timeout_sec * (1 + node.max_retries)
                                 + node.max_retries
                                 * (node.retry_interval + resend_timeout)
                                 + 3.0
+                            )
+                        else:
+                            # 预动作延迟发生在节点自身工作之前，不计入动作超时。
+                            wait_for_timeout += node_delay_upper_bound(
+                                node, fallback_interval=fallback_interval
                             )
                         outcome = await asyncio.wait_for(
                             self._execute_node(
@@ -1448,12 +1465,16 @@ class PulseFlowEngine:
                         # 更新水位线必须早于重发，保留发送期间到达的极速回复。
                         since_ts = time.time()
                         try:
+                            retry_timeout = float(
+                                action_node.timeout_seconds
+                                or DEFAULT_ACTION_TIMEOUT_SECONDS
+                            ) + node_delay_upper_bound(
+                                action_node,
+                                fallback_interval=_executor_action_interval(executor),
+                            )
                             retry_outcome = await asyncio.wait_for(
                                 executor(action_node, ctx),
-                                timeout=float(
-                                    action_node.timeout_seconds
-                                    or DEFAULT_ACTION_TIMEOUT_SECONDS
-                                ),
+                                timeout=retry_timeout,
                             )
                         except Exception as re_err:
                             return StepOutcome(

@@ -111,3 +111,31 @@ def test_execution_graph_from_dict_polymorphic():
     assert isinstance(graph.nodes["step_subflow"], SubflowNode)
     assert isinstance(graph.nodes["step_subflow"].subflow_graph, ExecutionGraph)
     assert graph.nodes["step_subflow"].subflow_graph.entry_node_id == "sub_act"
+
+
+def test_delay_upper_bound_parses_ranges_and_invalid_values():
+    from types import SimpleNamespace
+
+    from tg_signer.core.flow_models import (
+        delay_upper_bound_seconds,
+        node_delay_upper_bound,
+    )
+
+    assert delay_upper_bound_seconds("300-900") == 900.0
+    assert delay_upper_bound_seconds("600") == 600.0
+    assert delay_upper_bound_seconds("900-300") == 900.0
+    assert delay_upper_bound_seconds("") == 0.0
+    assert delay_upper_bound_seconds("bad") == 0.0
+    assert delay_upper_bound_seconds(-5) == 0.0
+
+    action = ActionNode(
+        id="action",
+        timeout_seconds=90.0,
+        metadata={"raw_action": SimpleNamespace(delay="300-900")},
+    )
+    assert node_delay_upper_bound(action) == 900.0
+    assert (
+        node_delay_upper_bound(ActionNode(id="plain"), fallback_interval=12.5) == 12.5
+    )
+    delay = DelayNode(id="delay", seconds=517.0)
+    assert node_delay_upper_bound(delay) == 517.0

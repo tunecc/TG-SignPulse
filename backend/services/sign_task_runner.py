@@ -434,13 +434,23 @@ async def _runner_prepare_execution(
         task_timeout = DEFAULT_TASK_EXECUTION_TIMEOUT_SECONDS
 
     # 关键词重试有独立的回复窗口；总任务截止时间不能先于这些窗口耗尽。
-    from tg_signer.core.flow_models import ActionNode, WaitEventNode
+    # 动作延迟发生在节点执行前，同样必须计入总预算，否则长延迟任务会被提前终止。
+    from tg_signer.core.flow_models import (
+        ActionNode,
+        WaitEventNode,
+        node_delay_upper_bound,
+    )
     from tg_signer.core.flow_normalizer import GraphNormalizer
 
     reply_budget = 0.0
+    delay_budget = 0.0
     has_keyword_retries = False
     for chat_cfg in raw_task_cfg.get("chats", []):
         graph = GraphNormalizer.compile(chat_cfg)
+        try:
+            interval_fallback = max(0.0, float(chat_cfg.get("action_interval") or 0.0))
+        except (AttributeError, TypeError, ValueError):
+            interval_fallback = 0.0
         resend_timeout = max(
             (
                 float(n.timeout_seconds or DEFAULT_ACTION_TIMEOUT_SECONDS)
@@ -452,6 +462,9 @@ async def _runner_prepare_execution(
         for node in graph.nodes.values():
             reply_budget += float(
                 node.timeout_seconds or DEFAULT_ACTION_TIMEOUT_SECONDS
+            )
+            delay_budget += node_delay_upper_bound(
+                node, fallback_interval=interval_fallback
             )
             if (
                 isinstance(node, WaitEventNode)
@@ -468,11 +481,18 @@ async def _runner_prepare_execution(
                     )
                     + 3.0
                 )
-    if has_keyword_retries and reply_budget + 5.0 > task_timeout:
-        task_timeout = reply_budget + 5.0
+    required_budget = reply_budget + delay_budget + 5.0
+    if required_budget > task_timeout and (has_keyword_retries or delay_budget > 0):
+        task_timeout = required_budget
+        if has_keyword_retries and delay_budget > 0:
+            budget_reason = "包含动作延迟、每次回复等待、重试间隔及重发"
+        elif has_keyword_retries:
+            budget_reason = "包含每次回复等待、重试间隔及重发"
+        else:
+            budget_reason = "包含动作延迟"
         svc._append_active_log(
             state.get("task_key", f"{state['account_name']}:{state['task_name']}"),
-            f"关键词重试执行预算：总任务超时调整为 {task_timeout:.0f} 秒（包含每次回复等待、重试间隔及重发）",
+            f"执行预算：总任务超时调整为 {task_timeout:.0f} 秒（{budget_reason}）",
         )
 
     svc._update_run_phase(

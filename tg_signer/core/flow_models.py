@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import collections.abc
+import math
 import re
 from dataclasses import dataclass, field
 from enum import Enum
@@ -398,6 +399,74 @@ NODE_TYPE_MAP: Dict[NodeType, type[BaseFlowNode]] = {
     NodeType.SUBFLOW: SubflowNode,
     NodeType.PARALLEL: ParallelNode,
 }
+
+
+def _parse_delay_upper_bound(value: Any) -> Optional[float]:
+    """解析延迟值，返回上限秒数；空值或非法值返回 None。"""
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        if "-" in text:
+            start_text, end_text = text.split("-", 1)
+            start = float(start_text)
+            end = float(end_text)
+            if (
+                math.isnan(start)
+                or math.isnan(end)
+                or math.isinf(start)
+                or math.isinf(end)
+            ):
+                return None
+            start, end = min(start, end), max(start, end)
+            return max(0.0, end)
+        seconds = float(text)
+        if math.isnan(seconds) or math.isinf(seconds):
+            return None
+        return max(0.0, seconds)
+    except (TypeError, ValueError):
+        return None
+
+
+def delay_upper_bound_seconds(value: Any) -> float:
+    """返回延迟配置（固定秒数或 ``min-max`` 区间）可能等待的最大秒数。"""
+    upper = _parse_delay_upper_bound(value)
+    return 0.0 if upper is None else upper
+
+
+def node_delay_upper_bound(node: BaseFlowNode, fallback_interval: float = 0.0) -> float:
+    """返回节点执行前可能等待的最大延迟秒数。
+
+    延迟发生在节点自身工作之前，外层超时必须额外覆盖这段时间：
+    - ``DelayNode`` 直接使用 ``seconds``；
+    - 动作节点读取 ``metadata.raw_action.delay`` 或 ``params.delay``；
+    - 未配置延迟时回退到账号动作间隔。
+    """
+    if isinstance(node, DelayNode):
+        try:
+            return max(0.0, float(node.seconds or 0.0))
+        except (TypeError, ValueError):
+            return 0.0
+
+    fallback = delay_upper_bound_seconds(fallback_interval)
+    raw_action = (node.metadata or {}).get("raw_action")
+    raw_delay = None
+    if raw_action is not None:
+        if isinstance(raw_action, dict):
+            raw_delay = raw_action.get("delay")
+        else:
+            raw_delay = getattr(raw_action, "delay", None)
+    if raw_delay is None:
+        params = getattr(node, "params", None) or {}
+        if isinstance(params, dict):
+            raw_delay = params.get("delay")
+    if raw_delay is None:
+        return fallback
+    # 运行时会忽略非法延迟并回退到账号间隔，预算按同样规则处理。
+    parsed = _parse_delay_upper_bound(raw_delay)
+    return fallback if parsed is None else parsed
 
 
 class ExecutionGraph(BaseModel):
