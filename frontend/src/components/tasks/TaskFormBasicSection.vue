@@ -24,8 +24,6 @@ const MAX_TASK_TAGS_TOTAL_LENGTH = 500
 
 const props = defineProps<{
   accountOptions: { label: string; value: string }[]
-  /** 锁定任务名（仅真实「编辑已有任务」时禁用编辑且跳过校验） */
-  lockTaskName?: boolean
   /** 当前关联账号数（通配模式下由父组件传入实际账号数） */
   accountCount?: number
   /** 当前目标会话数；大于 1 时只预估最后一个账号的开始时间 */
@@ -109,10 +107,6 @@ const estimateMessageText = computed(() => (
 const isMultiChat = computed(() => (props.chatCount ?? 1) > 1)
 
 const validateTaskName = () => {
-  if (props.lockTaskName) {
-    taskNameError.value = ''
-    return
-  }
   const name = taskName.value.trim()
   if (!name) {
     taskNameError.value = ''
@@ -182,7 +176,6 @@ defineExpose({ syncTagsFromInput, validate })
           id="task-form-name"
           v-model="taskName"
           :placeholder="t('taskForm.taskNamePlaceholder')"
-          :disabled="!!props.lockTaskName"
           class="ui-input disabled:opacity-50"
           :class="taskNameError ? '!border-[var(--sp-danger)]' : ''"
           :aria-invalid="!!taskNameError"

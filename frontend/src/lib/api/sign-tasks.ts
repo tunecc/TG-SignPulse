@@ -57,6 +57,8 @@ export interface SignTask {
   notify_on_failure?: boolean;
   notify_on_success?: boolean;
   task_group_id?: string;
+  broadcast_batch_id?: string;
+  broadcast_batch_detached?: boolean;
   last_run_account_name?: string;
   retry_count?: number;
   tags?: string[];
@@ -86,6 +88,7 @@ export interface CreateSignTaskRequest {
   notify_on_success?: boolean;
   retry_count?: number;
   tags?: string[];
+  broadcast_batch_id?: string;
   adaptive_schedule_enabled?: boolean;
   adaptive_schedule_patterns?: string[];
   adaptive_schedule_padding_seconds?: number;
@@ -112,6 +115,8 @@ export interface UpdateSignTaskRequest {
   notify_on_success?: boolean;
   retry_count?: number;
   tags?: string[];
+  broadcast_batch_id?: string;
+  broadcast_batch_detached?: boolean;
   adaptive_schedule_enabled?: boolean;
   adaptive_schedule_patterns?: string[];
   adaptive_schedule_padding_seconds?: number;
@@ -159,6 +164,17 @@ export const updateSignTask = (token: string, name: string, data: UpdateSignTask
   request<SignTask>(`/sign-tasks/${encodeURIComponent(name)}${accountName ? `?account_name=${encodeURIComponent(accountName)}` : ''}`, {
     method: "PUT",
     body: JSON.stringify(data),
+  }, token);
+
+export const renameSignTask = (
+  token: string,
+  name: string,
+  newName: string,
+  accountName?: string,
+) =>
+  request<SignTask>(`/sign-tasks/${encodeURIComponent(name)}/rename`, {
+    method: "POST",
+    body: JSON.stringify({ new_name: newName, account_name: accountName || null }),
   }, token);
 
 export const deleteSignTask = (token: string, name: string, accountName?: string) =>

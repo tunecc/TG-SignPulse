@@ -11,6 +11,7 @@ const api = vi.hoisted(() => ({
   getAccountChats: vi.fn(async () => []),
   searchAccountChats: vi.fn(async () => []),
   updateSignTask: vi.fn(async (..._args: unknown[]) => ({})),
+  renameSignTask: vi.fn(async (..._args: unknown[]) => ({})),
 }))
 vi.mock('../lib/api', () => api)
 vi.mock('../lib/api/core', () => ({ getAuthToken: () => 'token' }))
@@ -72,7 +73,7 @@ describe('lossless task updates', () => {
 
   it('initializes the form without leaking normalized defaults or replacing advanced targets', async () => {
     const wrapper = mount(TaskForm, {
-      props: { initialTask: original, lockTaskName: true },
+      props: { initialTask: original, editingExisting: true },
       global: { stubs: { CustomSelect: true, MultiSelect: true, TaskFormTargetSection: true, TaskFormListenSection: true, TaskFormActionsSection: true } },
     })
     await flushPromises()
@@ -101,7 +102,7 @@ describe('lossless task updates', () => {
 
   it('edits one target only after explicit opt-in and keeps the advanced target intact', async () => {
     const wrapper = mount(TaskForm, {
-      props: { initialTask: original, lockTaskName: true },
+      props: { initialTask: original, editingExisting: true },
       global: { stubs: { CustomSelect: true, MultiSelect: true, TaskFormTargetSection: true, TaskFormListenSection: true, TaskFormActionsSection: true } },
     })
     await flushPromises()
@@ -133,7 +134,7 @@ describe('lossless task updates', () => {
       }],
     } as unknown as SignTask
     const wrapper = mount(TaskForm, {
-      props: { initialTask: replyTask, lockTaskName: true },
+      props: { initialTask: replyTask, editingExisting: true },
       global: { stubs: { CustomSelect: true, MultiSelect: true, TaskFormTargetSection: true, TaskFormListenSection: true, TaskFormActionsSection: true } },
     })
     await flushPromises()
@@ -188,7 +189,7 @@ describe('lossless task updates', () => {
     } as unknown as SignTask
 
     const wrapper = mount(TaskForm, {
-      props: { initialTask: listenTask, lockTaskName: true },
+      props: { initialTask: listenTask, editingExisting: true },
       global: {
         stubs: {
           CustomSelect: true,
@@ -260,7 +261,7 @@ describe('lossless task updates', () => {
     } as unknown as SignTask
 
     const wrapper = mount(TaskForm, {
-      props: { initialTask: barkListenTask, lockTaskName: true },
+      props: { initialTask: barkListenTask, editingExisting: true },
       global: {
         stubs: {
           CustomSelect: true,

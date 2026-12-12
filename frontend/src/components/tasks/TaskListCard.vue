@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Play, FileText, Edit2, Trash2, Power, Square, Copy, CheckCircle2, XCircle, AlertTriangle, Clock, Radio } from '@lucide/vue'
+import { Play, FileText, Edit2, Trash2, Power, Square, Copy, CheckCircle2, XCircle, AlertTriangle, Clock, Radio, Megaphone } from '@lucide/vue'
 import type { TaskUiItem } from '../../lib/types'
 import type { ActiveRunSummary } from '../../lib/api'
 import { useI18n } from '../../composables/useI18n'
 import { isRunInProgress } from '../../lib/run-status'
+import { isBroadcastTask } from '../../lib/broadcast-task-form'
 import ToneBadge from '../ToneBadge.vue'
 
 const props = defineProps<{
@@ -48,6 +49,8 @@ const cancelKey = () => {
 
 /** 该任务任一账号的运行请求在途（runBusyKey 形如 `${task.name}:${account}`） */
 const runTaskBusy = computed(() => Boolean(props.runBusyKey?.startsWith(`${props.task.name}:`)))
+/** 群发任务统一进入批次编辑页 */
+const broadcastBatch = computed(() => isBroadcastTask(props.task.raw))
 </script>
 
 <template>
@@ -86,6 +89,14 @@ const runTaskBusy = computed(() => Boolean(props.runBusyKey?.startsWith(`${props
             :title="task.scheduleMode"
           >
             {{ task.scheduleMode }}
+          </span>
+          <span
+            v-if="broadcastBatch"
+            class="ui-badge !text-[10px] ui-chip-violet"
+            :title="t('tasks.broadcastBatchHint')"
+          >
+            <Megaphone class="w-3 h-3 shrink-0" />
+            <span>{{ t('tasks.broadcastBatch') }}</span>
           </span>
           <span
             class="ui-badge ui-badge-neutral !text-[10px] font-mono max-w-[min(16rem,100%)] truncate"
@@ -258,11 +269,11 @@ const runTaskBusy = computed(() => Boolean(props.runBusyKey?.startsWith(`${props
       <button
         type="button"
         class="ui-row-action cursor-pointer"
-        :title="t('tasks.edit')"
+        :title="broadcastBatch ? t('tasks.editBatch') : t('tasks.edit')"
         @click="emit('edit', task)"
       >
         <Edit2 class="w-3.5 h-3.5" />
-        <span>{{ t('tasks.edit') }}</span>
+        <span>{{ broadcastBatch ? t('tasks.editBatch') : t('tasks.edit') }}</span>
       </button>
       <button
         type="button"

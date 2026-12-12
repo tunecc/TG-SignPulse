@@ -48,6 +48,32 @@ def test_full_rewrite_batched_not_per_record(monkeypatch):
     assert data["total"] == 50
 
 
+def test_rename_task_references_only_touches_matching_accounts():
+    hits_mod.record_keyword_hit(
+        account_name="acc1", task_name="old_task", keyword="a", push_channel="telegram"
+    )
+    hits_mod.record_keyword_hit(
+        account_name="acc2", task_name="old_task", keyword="b", push_channel="telegram"
+    )
+    hits_mod.record_keyword_hit(
+        account_name="acc1",
+        task_name="other_task",
+        keyword="c",
+        push_channel="telegram",
+    )
+
+    rewritten = hits_mod.rename_task_references(
+        "old_task", "new_task", account_names=["acc1"]
+    )
+
+    assert rewritten == 1
+    data = hits_mod.list_keyword_hits(limit=10)
+    names = {(item["account_name"], item["task_name"]) for item in data["items"]}
+    assert ("acc1", "new_task") in names
+    assert ("acc2", "old_task") in names
+    assert ("acc1", "other_task") in names
+
+
 def test_record_and_list_hits():
     hits_mod.record_keyword_hit(
         account_name="acc1",

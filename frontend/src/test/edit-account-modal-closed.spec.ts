@@ -14,8 +14,9 @@ vi.mock('../composables/useToast', () => ({
 // 只关心 closed 事件的转发链路，Modal 用最小替身
 const ModalStub = defineComponent({
   name: 'Modal',
+  props: { isOpen: { type: Boolean, default: false } },
   emits: ['close', 'closed'],
-  template: `<div><button class="fire-closed" @click="$emit('closed')">x</button></div>`,
+  template: `<div v-if="isOpen"><button class="fire-closed" @click="$emit('closed')">x</button></div>`,
 })
 
 const account = {

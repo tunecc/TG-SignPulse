@@ -39,9 +39,28 @@ _DEFAULT_TASK_FIELDS: Dict[str, Any] = {
     "execution_engine": None,
     "template_id": "",
     "metric_rules": [],
+    "broadcast_batch_id": "",
+    "broadcast_batch_detached": False,
 }
 
 MAX_TASK_TAGS = 20
+
+# 群发批次标识允许字母、数字、下划线与连字符，长度上限防止把任意长文本写进配置
+_BROADCAST_BATCH_ID_MAX = 64
+
+
+def normalize_broadcast_batch_id(value: Any) -> str:
+    """规范化群发批次标识：空值表示普通任务，非法字符直接拒绝。"""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if len(text) > _BROADCAST_BATCH_ID_MAX:
+        raise ValueError(
+            f"broadcast_batch_id 最多允许 {_BROADCAST_BATCH_ID_MAX} 个字符"
+        )
+    if not all(char.isalnum() or char in "_-" for char in text):
+        raise ValueError("broadcast_batch_id 只允许字母、数字、下划线与连字符")
+    return text
 
 
 def _normalize_execution_engine(value: Optional[str]) -> Optional[str]:
@@ -182,6 +201,10 @@ def normalize_stored_task_fields(config: Dict[str, Any]) -> Dict[str, Any]:
         "revision": config_revision(config),
         "execution_engine": config.get("execution_engine"),
         "metric_rules": _normalize_metric_rules(config.get("metric_rules")),
+        "broadcast_batch_id": normalize_broadcast_batch_id(
+            config.get("broadcast_batch_id")
+        ),
+        "broadcast_batch_detached": bool(config.get("broadcast_batch_detached", False)),
     }
 
 
@@ -215,6 +238,8 @@ def build_sign_task_config(
     execution_engine: Optional[str] = None,
     template_id: str = "",
     metric_rules: Optional[List[Dict[str, Any]]] = None,
+    broadcast_batch_id: str = "",
+    broadcast_batch_detached: bool = False,
     last_run: Any = None,
     version: int = 4,
 ) -> Dict[str, Any]:
@@ -249,6 +274,8 @@ def build_sign_task_config(
         "execution_engine": _normalize_execution_engine(execution_engine),
         "template_id": str(template_id or "").strip(),
         "metric_rules": _normalize_metric_rules(metric_rules),
+        "broadcast_batch_id": normalize_broadcast_batch_id(broadcast_batch_id),
+        "broadcast_batch_detached": bool(broadcast_batch_detached),
     }
     if last_run is not None:
         config["last_run"] = last_run
@@ -281,6 +308,8 @@ def resolve_update_field_values(
     execution_engine: Optional[str] = None,
     template_id: Optional[str] = None,
     metric_rules: Optional[List[Dict[str, Any]]] = None,
+    broadcast_batch_id: Optional[str] = None,
+    broadcast_batch_detached: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """合并更新入参与既有配置，返回下一版字段值。"""
     return {
@@ -399,6 +428,21 @@ def resolve_update_field_values(
             if metric_rules is not None
             else existing.get("metric_rules", _DEFAULT_TASK_FIELDS["metric_rules"])
         ),
+        "broadcast_batch_id": normalize_broadcast_batch_id(
+            broadcast_batch_id
+            if broadcast_batch_id is not None
+            else existing.get(
+                "broadcast_batch_id", _DEFAULT_TASK_FIELDS["broadcast_batch_id"]
+            )
+        ),
+        "broadcast_batch_detached": bool(
+            broadcast_batch_detached
+            if broadcast_batch_detached is not None
+            else existing.get(
+                "broadcast_batch_detached",
+                _DEFAULT_TASK_FIELDS["broadcast_batch_detached"],
+            )
+        ),
     }
 
 
@@ -442,6 +486,16 @@ def apply_account_rename_to_config(
         if next_names != account_names:
             config["account_names"] = next_names
             changed = True
+
+    # 会话的 source_account 只用于列表头像与来源展示；同步改写避免改名后头像失效
+    chats = config.get("chats")
+    if isinstance(chats, list):
+        for chat in chats:
+            if not isinstance(chat, dict):
+                continue
+            if str(chat.get("source_account") or "").strip() == old_account_name:
+                chat["source_account"] = new_account_name
+                changed = True
     return changed
 
 

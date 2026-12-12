@@ -376,7 +376,10 @@
     "tagsLabel": "标签",
     "viewLiveLogs": "查看实时运行日志",
     "clickToViewLiveLogs": "点击查看实时运行日志",
-    "runAlreadyFinished": "该任务运行已结束"
+    "runAlreadyFinished": "该任务运行已结束",
+    "broadcastBatch": "群发",
+    "broadcastBatchHint": "群发批次任务，编辑时统一修改账号、时间、动作与目标会话",
+    "editBatch": "编辑批次"
   },
   "broadcastTask": {
     "back": "返回任务列表",
@@ -442,7 +445,21 @@
       "sendTextRequired": "发送文本或按钮文字不能为空",
       "delayInvalid": "延迟时间格式不正确",
       "pluginRequired": "请选择自定义插件"
-    }
+    },
+    "editTitle": "编辑群发批次",
+    "editSubtitle": "批次内任务共享账号、开始时间、账号间隔与动作；保存后逐任务应用，新增会话会自动加入批次。",
+    "editLoading": "正在加载批次任务…",
+    "editLoadFailed": "加载群发批次失败",
+    "editNotFound": "未找到可编辑的群发任务",
+    "editAccountsHint": "修改账号集合后，批次内所有任务都会同步使用这些账号。",
+    "editChatsHint": "取消勾选会解除该会话的批次关联，任务与历史保留，不会删除。",
+    "sectionBatch": "批次保存预览",
+    "batchTasks": "批次内共 {count} 个任务",
+    "saving": "保存中…",
+    "saveBatch": "保存 {count} 个任务",
+    "saveSuccess": "已保存 {count} 个任务",
+    "savePartial": "成功 {ok} 个，失败 {failed} 个",
+    "saveFailed": "保存任务失败"
   },
   "sharedTemplates": {
     "title": "共享模板",
@@ -728,7 +745,9 @@
     "needChat": "请至少选择一个有效的目标会话",
     "unsavedTitle": "放弃未保存的更改？",
     "unsavedMessage": "当前任务表单有未保存的修改，关闭后将丢失这些内容。",
-    "discardChanges": "放弃更改"
+    "discardChanges": "放弃更改",
+    "renamedNotSaved": "任务已改名，但其他修改未保存；列表已刷新到新名称。",
+    "renameBusy": "任务正在运行，请先等待结束或取消执行后再改名。"
   },
   "signCalendar": {
     "title": "签到日历",
@@ -1683,7 +1702,9 @@
     "saveChanges": "保存更改",
     "saveFailed": "保存失败",
     "saveSuccess": "账号已更新",
-    "saving": "保存中..."
+    "saving": "保存中...",
+    "impactMigrationNote": "任务、调度与历史会跟随账号一起迁移，任务不会失效，无需重新配置。",
+    "impactRunningNote": "存在运行中的任务时，改名会被后端拒绝；请先等待或取消执行。"
   },
   "runtime": {
     "title": "运行时诊断",

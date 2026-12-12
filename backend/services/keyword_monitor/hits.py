@@ -498,6 +498,38 @@ def clear_keyword_hits(
         return deleted
 
 
+def rename_task_references(
+    old_task_name: str,
+    new_task_name: str,
+    *,
+    account_names: Optional[List[str]] = None,
+) -> int:
+    """任务改名后同步命中记录里的 task_name，返回改写条数。"""
+    old_task = (old_task_name or "").strip()
+    new_task = (new_task_name or "").strip()
+    if not old_task or not new_task or old_task == new_task:
+        return 0
+    accounts = {
+        _normalize_account(name) for name in (account_names or []) if str(name or "")
+    }
+    _ensure_loaded()
+    with _lock:
+        rewritten = 0
+        for item in _records:
+            if item.get("task_name") != old_task:
+                continue
+            if (
+                accounts
+                and _normalize_account(item.get("account_name")) not in accounts
+            ):
+                continue
+            item["task_name"] = new_task
+            rewritten += 1
+        if rewritten:
+            _rewrite_file_locked()
+        return rewritten
+
+
 def reset_hits_for_tests() -> None:
     """测试用：清空内存与文件状态。"""
     global _loaded, _records

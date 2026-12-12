@@ -67,6 +67,9 @@ watch(() => props.isOpen, (val) => {
       api_hash: '',
     }
     error.value = ''
+  } else if (!val) {
+    // 父组件强制关闭时清理确认态，避免下次打开残留影响弹窗
+    renamePlan.value = null
   }
 }, { immediate: true })
 
@@ -87,6 +90,11 @@ const ensureApiCredentialsValid = (): boolean => {
 }
 
 const renamePlan = ref<AccountChangePlan | null>(null)
+/** 影响确认打开时隐藏编辑弹窗，避免两层弹窗同层叠放互相遮挡 */
+const mainVisible = computed(() => props.isOpen && !renamePlan.value)
+const cancelRename = () => {
+  renamePlan.value = null
+}
 const handleSave = async (confirmed = false) => {
   const token = getAuthToken()
   if (!token || !props.account) return
@@ -130,8 +138,8 @@ const handleSave = async (confirmed = false) => {
 </script>
 
 <template>
-  <AccountImpactModal :isOpen="!!renamePlan" :plan="renamePlan" :loading="loading" :error="error" @close="renamePlan = null" @closed="handleClosed" @apply="handleSave(true)" />
-  <Modal :isOpen="isOpen" @close="$emit('close')" @closed="handleClosed" :title="t('editAccount.title')">
+  <AccountImpactModal :isOpen="!!renamePlan" :plan="renamePlan" :loading="loading" :error="error" @close="cancelRename" @apply="handleSave(true)" />
+  <Modal :isOpen="mainVisible" @close="$emit('close')" @closed="handleClosed" :title="t('editAccount.title')">
     <div class="space-y-4">
       <div v-if="error" class="ui-alert-error" role="alert">
         {{ error }}

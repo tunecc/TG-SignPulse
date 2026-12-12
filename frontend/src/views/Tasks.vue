@@ -37,6 +37,7 @@ import {
   withModeIcon,
   resolveTaskAccountName,
 } from '../lib/task-list-map'
+import { isBroadcastTask } from '../lib/broadcast-task-form'
 
 const route = useRoute()
 const router = useRouter()
@@ -376,6 +377,17 @@ watch(() => route.query.account, () => {
 })
 
 const openEdit = (task: TaskUiItem) => {
+  // 群发任务统一进入批次编辑页，可一次修改共享配置与目标会话
+  if (isBroadcastTask(task.raw)) {
+    void router.push({
+      name: 'broadcast-task-edit',
+      query: {
+        task: task.name,
+        ...(resolveTaskAccountName(task.raw) ? { account: resolveTaskAccountName(task.raw) } : {}),
+      },
+    })
+    return
+  }
   editingTask.value = task.raw
   showEditModal.value = true
 }

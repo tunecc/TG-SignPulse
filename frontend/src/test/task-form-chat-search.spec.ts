@@ -39,7 +39,6 @@ const mountForm = () =>
     props: {
       initialTask: undefined,
       preferAccount: null,
-      lockTaskName: false,
     },
     global: {
       stubs: {

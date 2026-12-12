@@ -2,7 +2,7 @@
 import { ref, watch, useTemplateRef, computed, toRef } from 'vue'
 import Modal from '../Modal.vue'
 import TaskForm from './TaskForm.vue'
-import { updateSignTask } from '../../lib/api'
+import { updateSignTask, renameSignTask } from '../../lib/api'
 import { getAuthToken } from '../../lib/api/core'
 import type { SignTask, UpdateSignTaskRequest } from '../../lib/api'
 import { useI18n } from '../../composables/useI18n'
@@ -22,6 +22,9 @@ const formDirty = ref(false)
 
 const loading = ref(false)
 const error = ref('')
+/** 改名成功后继续编辑时使用的新任务名；避免重试更新仍按旧名提交 */
+const renamedName = ref('')
+const currentTaskName = computed(() => renamedName.value || props.task?.name || '')
 
 const isDirty = computed(() => {
   const notifDirty =
@@ -53,6 +56,7 @@ const requestClose = async () => {
 watch(() => props.isOpen, (val) => {
   if (val && props.task) {
     error.value = ''
+    renamedName.value = ''
     formDirty.value = false
     notifyOnFailure.value = props.task.notify_on_failure ?? true
     notifyOnSuccess.value = props.task.notify_on_success ?? true
@@ -74,25 +78,46 @@ const handleSave = async () => {
 
   loading.value = true
   error.value = ''
+  let renamed = false
   try {
     // Resolve account_name: use direct value, skip wildcard, fallback to account_names
     const accountName = resolveTaskAccountName(props.task)
-    await updateSignTask(
-      token,
-      props.task.name,
-      {
-        ...body,
-        ...notifications,
-        field_mask: [...(body.field_mask || []), ...Object.keys(notifications)],
-      },
-      accountName || undefined,
-    )
+    let targetName = currentTaskName.value
+    const desiredName = String(taskFormRef.value.buildPayload?.()?.name || '').trim()
+    if (desiredName && desiredName !== targetName) {
+      const renamedTask = await renameSignTask(token, targetName, desiredName, accountName || undefined)
+      targetName = renamedTask.name
+      renamedName.value = targetName
+      renamed = true
+    }
+
+    const hasFieldChanges = Boolean(body.field_mask?.length) || Object.keys(notifications).length > 0
+    if (hasFieldChanges) {
+      await updateSignTask(
+        token,
+        targetName,
+        {
+          ...body,
+          ...notifications,
+          field_mask: [...(body.field_mask || []), ...Object.keys(notifications)],
+        },
+        accountName || undefined,
+      )
+    }
     taskFormRef.value?.markClean?.()
     formDirty.value = false
     emit('success')
     emit('close')
   } catch (e: unknown) {
-    error.value = getLocalizedErrorMessage(e, t, t('taskModal.saveFailed'))
+    if (renamed) {
+      // 改名已经落盘，重试更新必须使用新名；列表先刷新到新名，避免界面仍显示旧名
+      emit('success')
+      error.value = t('taskModal.renamedNotSaved')
+    } else if (String((e as Error)?.message || '').includes('TASK_BUSY')) {
+      error.value = t('taskModal.renameBusy')
+    } else {
+      error.value = getLocalizedErrorMessage(e, t, t('taskModal.saveFailed'))
+    }
   } finally {
     loading.value = false
   }
@@ -123,7 +148,7 @@ const handleSave = async () => {
         v-if="isOpen && task"
         ref="taskForm"
         :initialTask="task"
-        lock-task-name
+        editing-existing
         @dirty-change="formDirty = $event"
       />
     </div>

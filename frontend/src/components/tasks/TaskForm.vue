@@ -33,8 +33,8 @@ const props = defineProps<{
   initialTask?: SignTask
   /** 新建时预填关联账号（来自账号卡片深链） */
   preferAccount?: string | null
-  /** 锁定任务名（仅真实「编辑已有任务」）；模板新建名称可改且需校验 */
-  lockTaskName?: boolean
+  /** 真实「编辑已有任务」；模板预填仍走新建流程 */
+  editingExisting?: boolean
 }>()
 const emit = defineEmits<{ (e: 'dirty-change', dirty: boolean): void }>()
 
@@ -79,8 +79,8 @@ const createEmptyDraft = (sourceAccount = ''): TargetChatDraft => ({
 const targetChats = ref<TargetChatDraft[]>([createEmptyDraft()])
 const activeChatIndex = ref(0)
 const activeChat = computed(() => targetChats.value[activeChatIndex.value] || targetChats.value[0])
-const editingExisting = computed(() => Boolean(props.initialTask && props.lockTaskName))
-const isEditing = computed(() => !!props.lockTaskName)
+const editingExisting = computed(() => Boolean(props.initialTask && props.editingExisting))
+const isEditing = computed(() => Boolean(props.editingExisting))
 const draftReady = ref(false)
 let initialDraft: CreateSignTaskRequest | undefined
 const originalTargets = new Map<number, SignTaskChat>()
@@ -409,7 +409,6 @@ onMounted(() => { loadAccounts() })
       :account-count="broadcastAccountCount"
       :chat-count="broadcastChatCount"
       :message-delay="broadcastMessageDelay"
-      :lock-task-name="props.lockTaskName"
     >
       <TaskFormAdvancedSection
         v-model:show-advanced="showAdvanced"

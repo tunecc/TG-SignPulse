@@ -11,4 +11,11 @@ describe('群发任务路由', () => {
     expect(resolved.name).toBe('broadcast-task-create')
     expect(resolved.path).toBe('/tasks/broadcast/new')
   })
+
+  it('提供 /tasks/broadcast/edit 批次编辑页', () => {
+    expect(router.hasRoute('broadcast-task-edit')).toBe(true)
+    const resolved = router.resolve('/tasks/broadcast/edit?task=群发_群A_n1001')
+    expect(resolved.name).toBe('broadcast-task-edit')
+    expect(resolved.path).toBe('/tasks/broadcast/edit')
+  })
 })

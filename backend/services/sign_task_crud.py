@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import shutil
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -362,6 +363,8 @@ class SignTaskCrudMixin:
         execution_engine: Optional[str] = None,
         template_id: str = "",
         metric_rules: Optional[List[Dict[str, Any]]] = None,
+        broadcast_batch_id: str = "",
+        broadcast_batch_detached: bool = False,
     ) -> Dict[str, Any]:
         """Create a sign task that can be shared by multiple accounts."""
         from backend.services.config import get_config_service
@@ -392,13 +395,15 @@ class SignTaskCrudMixin:
         from backend.services.sign_task_config_build import (
             build_sign_task_config,
             create_task_group_id,
+            normalize_broadcast_batch_id,
             normalize_task_tags,
             pick_task_write_response,
             resolve_schedule_plan,
         )
 
-        # 先校验标签，再创建目录，避免非法输入留下半成品任务目录。
+        # 先校验标签与批次标识，再创建目录，避免非法输入留下半成品任务目录。
         tags = normalize_task_tags(tags)
+        broadcast_batch_id = normalize_broadcast_batch_id(broadcast_batch_id)
 
         task_group_id = create_task_group_id(len(target_accounts))
         schedule_plan = resolve_schedule_plan(
@@ -441,6 +446,8 @@ class SignTaskCrudMixin:
                 execution_engine=execution_engine,
                 template_id=template_id,
                 metric_rules=metric_rules,
+                broadcast_batch_id=broadcast_batch_id,
+                broadcast_batch_detached=broadcast_batch_detached,
             )
 
             # 同一任务配置的创建/更新/删除必须串行，否则并发写会互相覆盖字段
@@ -561,7 +568,191 @@ class SignTaskCrudMixin:
             metric_rules=list(src.get("metric_rules"))
             if isinstance(src.get("metric_rules"), list)
             else None,
+            # 克隆群发任务会生成一个新的单任务批次，避免克隆体混入原批次
+            broadcast_batch_id=uuid.uuid4().hex
+            if str(src.get("broadcast_batch_id") or "").strip()
+            else "",
+            # 已解除批次关联的任务克隆后仍是普通任务，不因 `群发_` 前缀重新归组
+            broadcast_batch_detached=bool(src.get("broadcast_batch_detached"))
+            and not str(src.get("broadcast_batch_id") or "").strip(),
         )
+
+    def rename_task(
+        self,
+        task_name: str,
+        new_name: str,
+        account_name: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """重命名任务并迁移目录、历史、调度与引用。
+
+        任务名同时是 ``signs_dir/<账号>/<任务名>`` 的目录名、历史文件名的一部分，
+        并被其他任务的 ``next_task_on_success`` 与关键词命中记录引用。改名必须在
+        同一把锁内完成这些迁移，失败时尽量恢复原状，避免出现半改名状态。
+        """
+        from backend.scheduler import (
+            add_or_update_sign_task_job,
+            remove_sign_task_job,
+        )
+        from backend.services.sign_task_history_io import resolve_existing_history_file
+        from backend.services.task_config_io import locked_task_paths
+
+        old_name = validate_storage_name(task_name, field_name="task_name")
+        new_name = validate_storage_name(new_name, field_name="new_name")
+        if new_name == old_name:
+            raise ValueError("新任务名必须与原名不同")
+        if account_name == "*":
+            account_name = None
+        related = self._find_related_task_infos(old_name, account_name)
+        if not related:
+            raise ValueError(f"任务 {old_name} 不存在")
+        if self._find_related_task_infos(new_name):
+            raise ValueError("目标任务名已存在")
+        accounts = [
+            str(item.get("account_name") or "").strip()
+            for item in related
+            if str(item.get("account_name") or "").strip()
+        ]
+        if not accounts:
+            raise ValueError("任务缺少账号信息，无法改名")
+        self._assert_task_idle(old_name, accounts)
+
+        lock_paths = [
+            self.signs_dir / account / name / "config.json"
+            for account in accounts
+            for name in (old_name, new_name)
+        ]
+        snapshots: list[tuple[Path, bytes]] = []
+        moved_dirs: list[tuple[Path, Path]] = []
+        moved_history: list[tuple[Path, Path]] = []
+        with locked_task_paths(lock_paths):
+            try:
+                moved_configs: dict[str, Dict[str, Any]] = {}
+                for account in accounts:
+                    old_dir = self.signs_dir / account / old_name
+                    new_dir = self.signs_dir / account / new_name
+                    if new_dir.exists():
+                        raise ValueError("目标任务名已存在")
+                    if old_dir.exists():
+                        old_dir.rename(new_dir)
+                        moved_dirs.append((old_dir, new_dir))
+                    config_path = new_dir / "config.json"
+                    config = read_json_safe(config_path, default={})
+                    moved_configs[account] = config if isinstance(config, dict) else {}
+
+                    # 历史文件按任务名分文件，改名后需要连同条目内的 task_name 一起迁移
+                    old_history = resolve_existing_history_file(
+                        self.run_history_dir, old_name, account
+                    )
+                    if old_history is not None and old_history.exists():
+                        snapshots.append((old_history, old_history.read_bytes()))
+                        new_history = self.history_store.get_history_file_path(
+                            account, new_name
+                        )
+                        if self.history_store.rename_task_history(
+                            account, old_name, new_name
+                        ):
+                            moved_history.append((old_history, new_history))
+
+                # 任务链引用：同账号内其他任务的 next_task_on_success 指向旧名时改写
+                for account in accounts:
+                    account_dir = self.signs_dir / account
+                    if not account_dir.exists():
+                        continue
+                    for config_path in account_dir.glob("*/config.json"):
+                        config = read_json_safe(config_path, default={})
+                        if not isinstance(config, dict):
+                            continue
+                        if str(config.get("next_task_on_success") or "") != old_name:
+                            continue
+                        snapshots.append((config_path, config_path.read_bytes()))
+                        config["next_task_on_success"] = new_name
+                        write_json_atomic(config_path, config)
+
+                # 调度与运行态：旧名 job 移除，按新配置重新注册
+                for account in accounts:
+                    remove_sign_task_job(account, old_name)
+                    self._cancel_and_clean_runtime_state(account, old_name)
+                    config = moved_configs.get(account) or {}
+                    execution_mode = str(config.get("execution_mode") or "fixed")
+                    if execution_mode == "listen":
+                        continue
+                    trigger = (
+                        str(config.get("range_start") or config.get("sign_at") or "")
+                        if execution_mode == "range"
+                        else str(config.get("sign_at") or "")
+                    )
+                    add_or_update_sign_task_job(
+                        account,
+                        new_name,
+                        trigger,
+                        enabled=bool(config.get("enabled", True)),
+                        jitter=int(config.get("jitter_seconds") or 0),
+                    )
+
+                self._refresh_tasks_cache_after_write()
+                self.history_store.rebuild_index()
+                from backend.infrastructure.persistence import get_persistence_bridge
+
+                bridge = get_persistence_bridge()
+                for account in accounts:
+                    bridge.delete_task_config(account, old_name)
+                    bridge.sync_task_config(
+                        account, new_name, moved_configs.get(account) or {}
+                    )
+
+                # 命中记录只用于展示，迁移失败不应让改名整体失败
+                try:
+                    from backend.services.keyword_monitor.hits import (
+                        rename_task_references,
+                    )
+
+                    rename_task_references(old_name, new_name, account_names=accounts)
+                except Exception as exc:  # noqa: BLE001 - best-effort 展示数据迁移
+                    _logger.warning(
+                        "任务 %s 改名后迁移关键词命中记录失败: %s", old_name, exc
+                    )
+            except BaseException:
+                for _old_history, new_history in reversed(moved_history):
+                    new_history.unlink(missing_ok=True)
+                for path, data in reversed(snapshots):
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(data)
+                for old_dir, new_dir in reversed(moved_dirs):
+                    if new_dir.exists() and not old_dir.exists():
+                        new_dir.rename(old_dir)
+                self._refresh_tasks_cache_after_write()
+                self.history_store.rebuild_index()
+                raise
+
+        result = self.get_task(
+            new_name,
+            account_name=account_name,
+            aggregate=account_name is None,
+        )
+        if not result:
+            raise ValueError("任务改名后无法读取")
+        return result
+
+    def _assert_task_idle(self, task_name: str, accounts: List[str]) -> None:
+        """改名/迁移前确认该任务没有运行中或结果未知的执行。"""
+        for account in accounts:
+            key = (account, task_name)
+            if getattr(self, "_active_tasks", {}).get(key):
+                raise ValueError(
+                    "TASK_BUSY: finish or cancel active runs before renaming the task"
+                )
+            background = getattr(self, "_background_run_tasks", {}).get(key)
+            if background is not None and not background.done():
+                raise ValueError(
+                    "TASK_BUSY: finish or cancel active runs before renaming the task"
+                )
+            status = getattr(self, "_run_statuses", {}).get(key)
+            if isinstance(status, dict):
+                state = status.get("state", status.get("status"))
+                if state in ("running", "unknown") or status.get("side_effect_unknown"):
+                    raise ValueError(
+                        "TASK_BUSY: unresolved side-effect attempt; retry later"
+                    )
 
     def update_task(
         self, task_name: str, *args, field_mask=None, revision=None, **kwargs
@@ -656,6 +847,8 @@ class SignTaskCrudMixin:
         execution_engine: Optional[str] = None,
         template_id: Optional[str] = None,
         metric_rules: Optional[List[Dict[str, Any]]] = None,
+        broadcast_batch_id: Optional[str] = None,
+        broadcast_batch_detached: Optional[bool] = None,
         _field_mask: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """Update one task and fan out the config to all linked accounts."""
@@ -749,6 +942,8 @@ class SignTaskCrudMixin:
             execution_engine=execution_engine,
             template_id=template_id,
             metric_rules=metric_rules,
+            broadcast_batch_id=broadcast_batch_id,
+            broadcast_batch_detached=broadcast_batch_detached,
         )
         if _field_mask:
             if "next_task_on_success" in _field_mask and next_task_on_success is None:
@@ -783,6 +978,10 @@ class SignTaskCrudMixin:
         next_execution_engine = fields.get("execution_engine")
         next_template_id = fields.get("template_id", "")
         next_metric_rules = fields.get("metric_rules") or []
+        next_broadcast_batch_id = fields.get("broadcast_batch_id", "")
+        next_broadcast_batch_detached = bool(
+            fields.get("broadcast_batch_detached", False)
+        )
         # 校验最终合并后的 chats 与 execution_engine，确保沿用已有 chats 但将引擎改回 v3 时被前置拦截
         _validate_chats_workflow(next_chats, task_engine=next_execution_engine)
         schedule_plan = resolve_schedule_plan(
@@ -840,6 +1039,8 @@ class SignTaskCrudMixin:
                 execution_engine=next_execution_engine,
                 template_id=next_template_id,
                 metric_rules=next_metric_rules,
+                broadcast_batch_id=next_broadcast_batch_id,
+                broadcast_batch_detached=next_broadcast_batch_detached,
                 last_run=existing_last_run_map.get(current_account),
             )
 

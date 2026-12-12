@@ -4,9 +4,15 @@
  * 只负责表单校验、任务命名、预估输入和创建 payload 组装，不直接发请求；
  * 页面组件负责选择账号/会话和提交。
  */
-import type { ChatInfo, CreateSignTaskRequest, SignTaskChat } from './api'
+import type {
+  ChatInfo,
+  CreateSignTaskRequest,
+  SignTask,
+  SignTaskChat,
+  UpdateSignTaskRequest,
+} from './api'
 import type { RawTaskAction, TaskActionItem } from './types'
-import { buildActions, nextActionId } from './task-form-utils'
+import { buildActions, nextActionId, parseActions, parseStepsToActions } from './task-form-utils'
 import {
   estimateBroadcast,
   isValidAccountInterval,
@@ -80,6 +86,214 @@ export function buildBroadcastTaskName(chat: ChatInfo, used: Set<string> = new S
   }
   used.add(name)
   return name
+}
+
+/** 群发任务统一使用的前缀；旧任务没有批次标识时按该前缀判断来源。 */
+export const BROADCAST_TASK_NAME_PREFIX = '群发_'
+
+/** 是否为群发任务：有批次标识，或沿用旧版群发命名；已解除批次的普通任务不再归入。 */
+export function isBroadcastTask(
+  task: Pick<SignTask, 'name' | 'broadcast_batch_id' | 'broadcast_batch_detached'>,
+): boolean {
+  if (task.broadcast_batch_detached) return false
+  return Boolean(String(task.broadcast_batch_id || '').trim()) ||
+    String(task.name || '').startsWith(BROADCAST_TASK_NAME_PREFIX)
+}
+
+/** 取任务唯一的群发目标会话；群发任务创建时每个会话对应一个独立任务。 */
+export function broadcastChatFromTask(task: SignTask): ChatInfo | null {
+  const chat = task.chats?.[0]
+  if (!chat) return null
+  const id = Number(chat.chat_id)
+  if (!Number.isFinite(id) || id === 0) return null
+  return {
+    id,
+    title: chat.name || String(id),
+    type: 'broadcast',
+  }
+}
+
+/** 旧批次归组签名：账号集合、开始时间、账号间隔与动作完全一致。 */
+export function broadcastBatchSignature(task: SignTask): string {
+  const accounts = (task.account_names?.length ? task.account_names : [task.account_name])
+    .filter(Boolean)
+    .slice()
+    .sort()
+  const chat = task.chats?.[0]
+  const actions = chat?.actions || chat?.steps || []
+  return JSON.stringify({
+    accounts,
+    sign_at: String(task.sign_at || '').trim(),
+    account_interval: String(task.account_interval || '').trim(),
+    actions,
+  })
+}
+
+/**
+ * 解析任务列表中的同一群发批次。
+ *
+ * 优先按 `broadcast_batch_id` 精确归组；旧任务没有标识时，只把「群发_」前缀且共享
+ * 账号集合/开始时间/账号间隔/动作完全一致的任务视为同一批次。
+ */
+export function resolveBroadcastBatchTasks(tasks: SignTask[], seed: SignTask): SignTask[] {
+  if (seed.broadcast_batch_detached) return [seed]
+  const batchId = String(seed.broadcast_batch_id || '').trim()
+  if (batchId) {
+    return tasks.filter((task) => String(task.broadcast_batch_id || '').trim() === batchId)
+  }
+  if (!String(seed.name || '').startsWith(BROADCAST_TASK_NAME_PREFIX)) return [seed]
+  const signature = broadcastBatchSignature(seed)
+  const matched = tasks.filter(
+    (task) =>
+      !task.broadcast_batch_detached &&
+      !String(task.broadcast_batch_id || '').trim() &&
+      String(task.name || '').startsWith(BROADCAST_TASK_NAME_PREFIX) &&
+      broadcastBatchSignature(task) === signature,
+  )
+  return matched.length > 0 ? matched : [seed]
+}
+
+/** 生成批次标识；后端只接受字母数字与 `_-`，长度上限 64。 */
+export function createBroadcastBatchId(): string {
+  const uuid = globalThis.crypto?.randomUUID?.()
+  if (uuid) return uuid.replace(/-/g, '')
+  return `batch_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`
+}
+
+/** 规范化开始时间：`HH:MM:SS` 收敛为 `HH:MM`，其余保持原样。 */
+export function normalizeBroadcastStartTime(value: string | null | undefined): string {
+  const text = String(value ?? '').trim()
+  const match = text.match(/^(\d{1,2}:\d{2})(?::\d{2})?$/)
+  return match ? match[1] : text
+}
+
+/** 从任务配置解析动作序列；优先原生 actions，其次 PulseFlow steps。 */
+export function broadcastActionsFromTask(task: SignTask): TaskActionItem[] {
+  const chat = task.chats?.[0]
+  const actions = parseActions((chat?.actions || []) as RawTaskAction[])
+  if (actions.length > 0) return actions
+  return parseStepsToActions(chat?.steps || []) || []
+}
+
+/** 按批次内任务恢复共享字段与目标会话草稿。 */
+export function buildBroadcastDraftFromTasks(tasks: SignTask[]): BroadcastTaskDraft {
+  const seed = tasks[0]
+  const rawAccounts = seed?.account_names?.length
+    ? seed.account_names
+    : [seed?.account_name || '']
+  const accountNames = rawAccounts.filter((name) => Boolean(name) && name !== '*')
+  const chats = tasks
+    .map((task) => broadcastChatFromTask(task))
+    .filter((chat): chat is ChatInfo => chat !== null)
+  const seedChat = seed?.chats?.[0]
+  return {
+    accountNames,
+    chats,
+    startTime: normalizeBroadcastStartTime(seed?.sign_at) || '08:00',
+    accountInterval: String(seed?.account_interval || ''),
+    actions: seed ? broadcastActionsFromTask(seed) : createDefaultBroadcastActions(),
+    chatSourceAccount: seedChat?.source_account || accountNames[0] || '',
+  }
+}
+
+export type BroadcastBatchSavePlan = {
+  /** 保存后批次内任务统一使用的标识（旧批次首次保存时生成）。 */
+  batchId: string
+  /** 保留并更新共享配置的任务。 */
+  retained: { task: SignTask; chat: ChatInfo }[]
+  /** 从批次中移除、降级为普通任务的任务。 */
+  removed: SignTask[]
+  /** 新增目标会话对应需要创建的任务。 */
+  added: BroadcastTaskCreatePlan[]
+}
+
+/** 根据草稿差异生成批次保存计划：更新、解除关联、创建三类动作。 */
+export function buildBroadcastBatchSavePlan(input: {
+  tasks: SignTask[]
+  draft: BroadcastTaskDraft
+  existingTaskNames?: Iterable<string>
+  batchId?: string
+}): BroadcastBatchSavePlan {
+  const { tasks, draft } = input
+  const taskByChatId = new Map<number, SignTask>()
+  for (const task of tasks) {
+    const chat = broadcastChatFromTask(task)
+    if (chat) taskByChatId.set(chat.id, task)
+  }
+
+  const draftChatIds = new Set(draft.chats.map((chat) => chat.id))
+  const batchId = String(input.batchId || tasks[0]?.broadcast_batch_id || '').trim() ||
+    createBroadcastBatchId()
+
+  const retained: { task: SignTask; chat: ChatInfo }[] = []
+  for (const chat of draft.chats) {
+    const task = taskByChatId.get(chat.id)
+    if (task) retained.push({ task, chat })
+  }
+
+  const removed = tasks.filter((task) => {
+    const chat = broadcastChatFromTask(task)
+    return chat === null || !draftChatIds.has(chat.id)
+  })
+
+  const used = new Set<string>(input.existingTaskNames || tasks.map((task) => task.name))
+  const added = draft.chats
+    .filter((chat) => !taskByChatId.has(chat.id))
+    .map((chat) => {
+      const name = buildBroadcastTaskName(chat, used)
+      return {
+        chat,
+        name,
+        payload: buildBroadcastTaskPayload(chat, draft, name, batchId),
+      }
+    })
+
+  return { batchId, retained, removed, added }
+}
+
+/** 批次编辑时更新单个任务的共享字段，同时保留会话原有元数据。 */
+export function buildBroadcastBatchUpdate(
+  task: SignTask,
+  draft: BroadcastTaskDraft,
+  batchId: string,
+): UpdateSignTaskRequest {
+  const chats: SignTaskChat[] = task.chats?.length
+    ? JSON.parse(JSON.stringify(task.chats)) as SignTaskChat[]
+    : [{ chat_id: 0, name: '', action_interval: 1 }]
+  const chat = chats[0]
+  delete chat.steps
+  delete chat.flow_graph
+  delete chat.initial_step_id
+  chat.name = chat.name || broadcastChatFromTask(task)?.title || ''
+  chat.source_account = chat.source_account || draft.chatSourceAccount || draft.accountNames[0] || undefined
+  chat.actions = buildActions(draft.actions) as RawTaskAction[]
+  return {
+    revision: task.revision,
+    field_mask: [
+      'account_names',
+      'sign_at',
+      'account_interval',
+      'chats',
+      'broadcast_batch_id',
+      'broadcast_batch_detached',
+    ],
+    account_names: draft.accountNames.filter(Boolean),
+    sign_at: draft.startTime.trim(),
+    account_interval: normalizeBroadcastAccountInterval(draft.accountInterval),
+    chats,
+    broadcast_batch_id: batchId,
+    broadcast_batch_detached: false,
+  }
+}
+
+/** 从批次中移除会话：只清空批次标识，保留任务与历史。 */
+export function buildBroadcastDetachUpdate(task: SignTask): UpdateSignTaskRequest {
+  return {
+    revision: task.revision,
+    field_mask: ['broadcast_batch_id', 'broadcast_batch_detached'],
+    broadcast_batch_id: '',
+    broadcast_batch_detached: true,
+  }
 }
 
 /** 规范化账号间隔输入：去空白；空值返回空字符串。 */
@@ -189,6 +403,7 @@ export function buildBroadcastTaskPayload(
   chat: ChatInfo,
   draft: BroadcastTaskDraft,
   name: string,
+  batchId = '',
 ): CreateSignTaskRequest {
   const accounts = draft.accountNames.filter(Boolean)
   return {
@@ -206,18 +421,22 @@ export function buildBroadcastTaskPayload(
     notify_on_failure: true,
     notify_on_success: true,
     tags: [],
+    broadcast_batch_id: batchId,
   }
 }
 
 /** 生成“会话 → 任务名 → 创建 payload”的完整计划。 */
-export function buildBroadcastCreatePlans(draft: BroadcastTaskDraft): BroadcastTaskCreatePlan[] {
+export function buildBroadcastCreatePlans(
+  draft: BroadcastTaskDraft,
+  batchId = createBroadcastBatchId(),
+): BroadcastTaskCreatePlan[] {
   const used = new Set<string>()
   return draft.chats.map((chat) => {
     const name = buildBroadcastTaskName(chat, used)
     return {
       chat,
       name,
-      payload: buildBroadcastTaskPayload(chat, draft, name),
+      payload: buildBroadcastTaskPayload(chat, draft, name, batchId),
     }
   })
 }

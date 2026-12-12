@@ -4,6 +4,10 @@ import AccountImpactModal from '../components/accounts/AccountImpactModal.vue'
 import { previewAccountChange, applyAccountChange, type AccountChangePlan } from '../lib/api/accounts'
 import { request } from '../lib/api/core'
 
+vi.mock('../composables/useI18n', () => ({
+  useI18n: () => ({ t: (key: string) => key }),
+}))
+
 vi.mock('../lib/api/core', () => ({
   request: vi.fn(), requestBlob: vi.fn(), requestFormData: vi.fn(), fetchWithAuth: vi.fn(),
   createRequestAbort: vi.fn(), LONG_TIMEOUT_MS: 1000, MEDIUM_TIMEOUT_MS: 500,
@@ -30,6 +34,9 @@ describe('account lifecycle impact', () => {
     expect(wrapper.text()).toContain('Retain / 保留')
     expect(wrapper.text()).toContain('shared (retained)')
     expect(wrapper.text()).toContain('Session removal requires login again.')
+    // 删除操作不应显示重命名专用的迁移说明
+    expect(wrapper.text()).not.toContain('editAccount.impactMigrationNote')
+    expect(wrapper.text()).not.toContain('editAccount.impactRunningNote')
     expect(wrapper.emitted('apply')).toBeUndefined()
     await wrapper.findAll('button')[1]!.trigger('click')
     expect(wrapper.emitted('apply')).toHaveLength(1)
@@ -48,5 +55,15 @@ describe('account lifecycle impact', () => {
     expect(request).toHaveBeenLastCalledWith('/accounts/alice/lifecycle/apply', {
       method: 'POST', body: JSON.stringify({ plan }),
     }, 'token')
+  })
+
+  it('重命名时显示迁移与运行中说明', () => {
+    const renamePlan: AccountChangePlan = { ...plan, operation: 'rename', new_name: 'bob' }
+    const wrapper = mount(AccountImpactModal, {
+      props: { isOpen: true, plan: renamePlan, loading: false },
+      global: { stubs: { Modal: { template: '<section><slot /></section>' } } },
+    })
+    expect(wrapper.text()).toContain('editAccount.impactMigrationNote')
+    expect(wrapper.text()).toContain('editAccount.impactRunningNote')
   })
 })

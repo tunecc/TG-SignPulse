@@ -56,3 +56,5 @@ class SignTaskOut(BaseModel):
     execution_engine: Optional[str] = None
     template_id: str = ""
     metric_rules: List[Dict[str, Any]] = Field(default_factory=list)
+    broadcast_batch_id: str = ""
+    broadcast_batch_detached: bool = False

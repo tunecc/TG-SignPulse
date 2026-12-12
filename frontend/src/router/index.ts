@@ -19,6 +19,11 @@ const router = createRouter({
           name: 'broadcast-task-create',
           component: () => import('../views/BroadcastTaskCreate.vue'),
         },
+        {
+          path: 'tasks/broadcast/edit',
+          name: 'broadcast-task-edit',
+          component: () => import('../views/BroadcastTaskEdit.vue'),
+        },
         { path: 'plugins', name: 'plugins', component: () => import('../views/Plugins.vue') },
         { path: 'logs', name: 'logs', component: () => import('../views/Logs.vue') },
         {

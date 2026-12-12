@@ -24,17 +24,27 @@ import {
   getAccountChats,
   listAccounts,
   searchAccountChats,
+  updateSignTask,
   type AccountInfo,
   type ChatInfo,
+  type SignTask,
 } from '../../lib/api'
 import { getAuthToken } from '../../lib/api/core'
 import { getLocalizedErrorMessage, type TaskActionItem } from '../../lib/types'
 import { nextActionId } from '../../lib/task-form-utils'
+import { resolveTaskAccountName } from '../../lib/task-list-map'
 import {
+  broadcastChatFromTask,
+  buildBroadcastBatchSavePlan,
+  buildBroadcastBatchUpdate,
   buildBroadcastCreatePlans,
+  buildBroadcastDetachUpdate,
+  buildBroadcastDraftFromTasks,
   buildBroadcastEstimate,
   buildBroadcastTaskPreviews,
   chatLabel,
+  createBroadcastBatchId,
+  createDefaultBroadcastActions,
   createDefaultBroadcastDraft,
   hasBroadcastTaskErrors,
   validateBroadcastTaskDraft,
@@ -47,13 +57,35 @@ import {
   type EstimatedTimeRange,
 } from '../../lib/task-broadcast-estimate'
 
+const props = withDefaults(defineProps<{
+  /** create=按草稿创建批次；edit=加载已有批次并保存差异 */
+  mode?: 'create' | 'edit'
+  /** 批次内已有任务（edit 模式） */
+  initialTasks?: SignTask[]
+  /** 全部任务名，用于新增会话时避免重名（edit 模式） */
+  allTaskNames?: string[]
+}>(), {
+  mode: 'create',
+  initialTasks: () => [],
+  allTaskNames: () => [],
+})
+
 const emit = defineEmits<{
   (e: 'created'): void
+  (e: 'saved'): void
   (e: 'cancel'): void
 }>()
 
 const { t } = useI18n()
 const toast = useToast()
+
+const isEdit = computed(() => props.mode === 'edit' && props.initialTasks.length > 0)
+/** 批次标识：旧批次首次保存时生成，之后所有任务共用 */
+const batchId = ref('')
+/** 新建页在本次表单生命周期内复用同一批次标识，部分失败重试时不会拆成多个批次 */
+const createBatchId = createBroadcastBatchId()
+/** 批次内已知任务；保存过程中新建成功的任务也加入，避免部分失败后重试重复创建 */
+const knownTasks = ref<SignTask[]>([])
 
 const draft = reactive<BroadcastTaskDraft>(createDefaultBroadcastDraft())
 const accounts = ref<AccountInfo[]>([])
@@ -107,7 +139,32 @@ const actionsErrorText = computed(() =>
 )
 
 const estimate = computed(() => buildBroadcastEstimate(draft))
-const previews = computed(() => buildBroadcastTaskPreviews(draft))
+const savePlan = computed(() => (
+  isEdit.value
+    ? buildBroadcastBatchSavePlan({
+        tasks: knownTasks.value,
+        draft,
+        existingTaskNames: [
+          ...props.allTaskNames,
+          ...knownTasks.value.map((task) => task.name),
+        ],
+        batchId: batchId.value || undefined,
+      })
+    : null
+))
+const previews = computed(() => {
+  if (!isEdit.value) return buildBroadcastTaskPreviews(draft)
+  const existingNames = new Map(
+    knownTasks.value
+      .map((task) => [broadcastChatFromTask(task)?.id, task.name] as const)
+      .filter(([chatId]) => chatId !== undefined),
+  )
+  const addedNames = new Map((savePlan.value?.added || []).map((plan) => [plan.chat.id, plan.name]))
+  return draft.chats.map((chat) => ({
+    chat,
+    name: existingNames.get(chat.id) || addedNames.get(chat.id) || chatLabel(chat),
+  }))
+})
 
 const formatEstimateRange = (range: EstimatedTimeRange): string => {
   const start = formatClockSeconds(range.min)
@@ -131,13 +188,34 @@ const loadAccounts = async () => {
     if (!token) return
     const result = await listAccounts(token)
     accounts.value = result.accounts || []
-    draft.accountNames = accounts.value.map((account) => account.name)
-    draft.chatSourceAccount = draft.accountNames[0] || ''
+    if (isEdit.value) {
+      hydrateFromTasks()
+    } else {
+      draft.accountNames = accounts.value.map((account) => account.name)
+      draft.chatSourceAccount = draft.accountNames[0] || ''
+    }
   } catch (error: unknown) {
     accountsError.value = getLocalizedErrorMessage(error, t, t('broadcastTask.loadAccountsFailed'))
   } finally {
     accountsLoading.value = false
   }
+}
+
+/** 编辑模式：按批次内任务恢复共享字段与目标会话。 */
+const hydrateFromTasks = () => {
+  const hydrated = buildBroadcastDraftFromTasks(props.initialTasks)
+  knownTasks.value = [...props.initialTasks]
+  const availableAccounts = new Set(accounts.value.map((account) => account.name))
+  draft.accountNames = hydrated.accountNames.filter((name) => availableAccounts.has(name))
+  draft.chats = hydrated.chats
+  draft.startTime = hydrated.startTime
+  draft.accountInterval = hydrated.accountInterval
+  draft.actions = hydrated.actions.length > 0 ? hydrated.actions : createDefaultBroadcastActions()
+  draft.chatSourceAccount = draft.accountNames.includes(hydrated.chatSourceAccount)
+    ? hydrated.chatSourceAccount
+    : (draft.accountNames[0] || '')
+  batchId.value = String(props.initialTasks[0]?.broadcast_batch_id || '').trim() ||
+    createBroadcastBatchId()
 }
 
 const loadChats = async (accountName: string, forceRefresh = false) => {
@@ -251,8 +329,12 @@ const submit = async () => {
     toast.error(t('broadcastTask.loginRequired'))
     return
   }
+  if (isEdit.value) {
+    await submitBatch()
+    return
+  }
   submitting.value = true
-  const plans = buildBroadcastCreatePlans(draft)
+  const plans = buildBroadcastCreatePlans(draft, createBatchId)
   const failed: { chat: ChatInfo; message: string }[] = []
   let ok = 0
   try {
@@ -280,6 +362,77 @@ const submit = async () => {
   }
 }
 
+/** 编辑模式：更新保留任务、解除已移除会话的批次关联、按需创建新增会话。 */
+const submitBatch = async () => {
+  const plan = savePlan.value
+  if (!plan) return
+  submitting.value = true
+  submitSummary.value = null
+  const failed: { chat: ChatInfo; message: string }[] = []
+  let ok = 0
+  const fallbackChat = (task: SignTask): ChatInfo =>
+    broadcastChatFromTask(task) || { id: 0, title: task.name, type: 'task' }
+
+  try {
+    for (const { task, chat } of plan.retained) {
+      try {
+        await updateSignTask(
+          token,
+          task.name,
+          buildBroadcastBatchUpdate(task, draft, plan.batchId),
+          resolveTaskAccountName(task) || undefined,
+        )
+        ok += 1
+      } catch (error: unknown) {
+        failed.push({
+          chat,
+          message: getLocalizedErrorMessage(error, t, t('broadcastTask.saveFailed')),
+        })
+      }
+    }
+
+    for (const task of plan.removed) {
+      try {
+        await updateSignTask(
+          token,
+          task.name,
+          buildBroadcastDetachUpdate(task),
+          resolveTaskAccountName(task) || undefined,
+        )
+        ok += 1
+      } catch (error: unknown) {
+        failed.push({
+          chat: fallbackChat(task),
+          message: getLocalizedErrorMessage(error, t, t('broadcastTask.saveFailed')),
+        })
+      }
+    }
+
+    for (const item of plan.added) {
+      try {
+        const created = await createSignTask(token, item.payload)
+        knownTasks.value.push(created)
+        ok += 1
+      } catch (error: unknown) {
+        failed.push({
+          chat: item.chat,
+          message: getLocalizedErrorMessage(error, t, t('broadcastTask.createFailed')),
+        })
+      }
+    }
+
+    if (failed.length === 0) {
+      toast.success(t('broadcastTask.saveSuccess', { count: ok }))
+      emit('saved')
+      return
+    }
+    submitSummary.value = { ok, failed }
+    toast.warning(t('broadcastTask.savePartial', { ok, failed: failed.length }))
+  } finally {
+    submitting.value = false
+  }
+}
+
 watch(
   () => draft.accountNames.slice(),
   (names) => {
@@ -292,8 +445,8 @@ watch(
 watch(
   () => draft.chatSourceAccount,
   (accountName) => {
-    // 会话来自不同账号时无法保证可用，切换来源后清空已选会话。
-    draft.chats = []
+    // 新建时切换来源会清空已选会话；编辑时已有任务必须保留，只加载新来源的会话列表。
+    if (!isEdit.value) draft.chats = []
     clearChatSearch()
     void loadChats(accountName)
   },
@@ -356,6 +509,9 @@ onUnmounted(() => {
           </div>
         </div>
         <p class="text-[11px] text-[var(--sp-text-muted)] mb-3 leading-relaxed">{{ t('broadcastTask.accountsHint') }}</p>
+        <p v-if="isEdit" class="text-[11px] text-[var(--sp-accent-text)] mb-3 leading-relaxed">
+          {{ t('broadcastTask.editAccountsHint') }}
+        </p>
 
         <div v-if="accountsLoading" class="flex items-center gap-2 text-xs text-[var(--sp-text-muted)]">
           <Loader2 class="w-3.5 h-3.5 animate-spin" />
@@ -491,6 +647,7 @@ onUnmounted(() => {
             <div>
               <div class="text-[11px] font-medium text-[var(--sp-text-secondary)]">{{ t('broadcastTask.chatListTitle') }}</div>
               <p class="text-[10px] text-[var(--sp-text-muted)]">{{ t('broadcastTask.chatListHint') }}</p>
+              <p v-if="isEdit" class="text-[10px] text-[var(--sp-warning-text)]">{{ t('broadcastTask.editChatsHint') }}</p>
             </div>
             <button
               type="button"
@@ -618,7 +775,7 @@ onUnmounted(() => {
         <div class="mb-4">
           <div class="ui-form-step">
             <span class="ui-form-step-num">05</span>
-            <h2 class="ui-form-step-title">{{ t('broadcastTask.sectionEstimate') }}</h2>
+            <h2 class="ui-form-step-title">{{ isEdit ? t('broadcastTask.sectionBatch') : t('broadcastTask.sectionEstimate') }}</h2>
           </div>
         </div>
 
@@ -640,7 +797,7 @@ onUnmounted(() => {
         <div class="mt-4 border-t border-dashed border-[var(--sp-border)] pt-4">
           <div class="flex items-center justify-between gap-2 mb-2">
             <div class="text-[11px] font-medium text-[var(--sp-text-secondary)]">
-              {{ t('broadcastTask.tasksToCreate', { count: previews.length }) }}
+              {{ isEdit ? t('broadcastTask.batchTasks', { count: previews.length }) : t('broadcastTask.tasksToCreate', { count: previews.length }) }}
             </div>
           </div>
           <div v-if="previews.length" class="max-h-48 overflow-y-auto space-y-1">
@@ -678,7 +835,9 @@ onUnmounted(() => {
           </button>
           <button type="button" data-testid="broadcast-submit" class="ui-btn-primary !px-4 !py-2 inline-flex items-center gap-1.5" :disabled="submitting" @click="submit">
             <Loader2 v-if="submitting" class="w-4 h-4 animate-spin" />
-            {{ submitting ? t('broadcastTask.submitting') : t('broadcastTask.submit', { count: previews.length }) }}
+            {{ submitting
+              ? (isEdit ? t('broadcastTask.saving') : t('broadcastTask.submitting'))
+              : (isEdit ? t('broadcastTask.saveBatch', { count: previews.length }) : t('broadcastTask.submit', { count: previews.length })) }}
           </button>
         </div>
       </section>

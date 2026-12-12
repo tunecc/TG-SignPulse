@@ -753,6 +753,45 @@ class SignTaskHistoryStore:
         self.rebuild_index()
         return True
 
+    def rename_task_history(
+        self, account: str, old_task: str, new_task: str
+    ) -> Optional[Path]:
+        """
+        任务重命名底层原语：迁移历史文件并改写条目内的 task_name。
+
+        返回迁移后的新文件路径；没有历史文件或新旧同名时返回 None。
+        """
+        old_file = resolve_existing_history_file(self.history_dir, old_task, account)
+        if old_file is None or not old_file.exists():
+            return None
+        new_file = self.get_history_file_path(account, new_task)
+        if old_file == new_file:
+            return None
+        migrated = False
+        with path_write_lock(old_file):
+            payload = load_history_payload_from_file(old_file)
+            for item in payload:
+                if (
+                    isinstance(item, dict)
+                    and str(item.get("task_name") or "") == old_task
+                ):
+                    item["task_name"] = new_task
+            with path_write_lock(new_file):
+                if new_file.exists():
+                    merged = merge_history_payloads(
+                        load_history_payload_from_file(new_file),
+                        payload,
+                        max_entries=self.max_entries_per_file,
+                    )
+                else:
+                    merged = payload
+                write_json_atomic(new_file, merged)
+            old_file.unlink(missing_ok=True)
+            migrated = True
+        if migrated:
+            self.rebuild_index()
+        return new_file
+
     def rewrite_account_in_entries(
         self, account: str, task: str, new_account: str
     ) -> int:

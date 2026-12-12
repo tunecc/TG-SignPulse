@@ -162,6 +162,10 @@ class SignTaskCreate(BaseModel):
     metric_rules: List[Dict[str, Any]] = Field(
         default_factory=list, description="Numeric extraction rules"
     )
+    broadcast_batch_id: str = Field(
+        "",
+        description="群发批次标识：同一批群发任务共享，空表示普通任务",
+    )
 
     @validator("name", allow_reuse=True)
     def name_must_be_valid_filename(cls, v: str) -> str:
@@ -233,6 +237,12 @@ class SignTaskUpdate(BaseModel):
     )
     metric_rules: Optional[List[Dict[str, Any]]] = Field(
         None, description="Numeric extraction rules"
+    )
+    broadcast_batch_id: Optional[str] = Field(
+        None, description="群发批次标识；空字符串表示从批次中移除"
+    )
+    broadcast_batch_detached: Optional[bool] = Field(
+        None, description="已从群发批次移除；任务与历史保留，不再参与旧批次归组"
     )
 
     @validator("account_interval", allow_reuse=True)
@@ -458,6 +468,7 @@ def create_sign_task(
             execution_engine=payload.execution_engine,
             template_id=payload.template_id or "",
             metric_rules=payload.metric_rules,
+            broadcast_batch_id=payload.broadcast_batch_id,
         )
 
         # 调度同步和监控重启放到后台执行，避免阻塞 HTTP 响应
@@ -572,6 +583,8 @@ def update_sign_task(
             execution_engine=payload.execution_engine,
             template_id=payload.template_id,
             metric_rules=payload.metric_rules,
+            broadcast_batch_id=payload.broadcast_batch_id,
+            broadcast_batch_detached=payload.broadcast_batch_detached,
         )
 
         # 调度同步和监控重启放到后台执行，避免阻塞 HTTP 响应
@@ -693,6 +706,41 @@ def clone_sign_task(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="TASK_CLONE_FAILED",
         )
+
+
+class RenameTaskRequest(BaseModel):
+    new_name: str = Field(..., description="New task name")
+    account_name: Optional[str] = Field(None, description="Source account hint")
+
+
+@router.post("/{task_name}/rename", response_model=SignTaskOut)
+def rename_sign_task(
+    task_name: str,
+    payload: RenameTaskRequest,
+    background_tasks: BackgroundTasks,
+    current_user=Depends(get_current_user),
+):
+    """重命名任务：迁移目录、历史、调度与引用后返回新名任务。"""
+    try:
+        task = get_sign_task_service().rename_task(
+            task_name=task_name,
+            new_name=payload.new_name,
+            account_name=payload.account_name,
+        )
+        background_tasks.add_task(_safe_background_sync)
+        return task
+    except HTTPException:
+        raise
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e)
+        ) from e
+    except Exception as e:
+        _sync_logger.error("重命名任务失败: %s", e, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="TASK_RENAME_FAILED",
+        ) from e
 
 
 @router.post("/{task_name}/run/start", response_model=RunTaskStartResult)

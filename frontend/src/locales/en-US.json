@@ -376,7 +376,10 @@
     "tagsLabel": "Tags",
     "viewLiveLogs": "View Live Logs",
     "clickToViewLiveLogs": "Click to view live logs",
-    "runAlreadyFinished": "Task run has already finished"
+    "runAlreadyFinished": "Task run has already finished",
+    "broadcastBatch": "Broadcast",
+    "broadcastBatchHint": "Broadcast batch task; edit accounts, time, actions and target chats together.",
+    "editBatch": "Edit batch"
   },
   "broadcastTask": {
     "back": "Back to tasks",
@@ -442,7 +445,21 @@
       "sendTextRequired": "Message text or button text cannot be empty",
       "delayInvalid": "Invalid delay value",
       "pluginRequired": "Select a custom plugin"
-    }
+    },
+    "editTitle": "Edit broadcast batch",
+    "editSubtitle": "Tasks in this batch share accounts, start time, account interval and actions. Saving applies changes per task; new chats join the batch automatically.",
+    "editLoading": "Loading batch tasks…",
+    "editLoadFailed": "Failed to load broadcast batch",
+    "editNotFound": "No editable broadcast task found",
+    "editAccountsHint": "Changing the account set applies to every task in this batch.",
+    "editChatsHint": "Unchecking a chat detaches it from the batch; the task and its history are kept.",
+    "sectionBatch": "Batch save preview",
+    "batchTasks": "{count} tasks in this batch",
+    "saving": "Saving…",
+    "saveBatch": "Save {count} tasks",
+    "saveSuccess": "Saved {count} tasks",
+    "savePartial": "{ok} succeeded, {failed} failed",
+    "saveFailed": "Failed to save task"
   },
   "sharedTemplates": {
     "title": "Shared templates",
@@ -728,7 +745,9 @@
     "needChat": "Select at least one valid target chat",
     "unsavedTitle": "Discard unsaved changes?",
     "unsavedMessage": "You have unsaved changes in this task form. Closing now will discard them.",
-    "discardChanges": "Discard"
+    "discardChanges": "Discard",
+    "renamedNotSaved": "Task renamed, but other changes were not saved. The list has been refreshed with the new name.",
+    "renameBusy": "Task is running. Wait for it to finish or cancel the run before renaming."
   },
   "signCalendar": {
     "title": "Sign-in calendar",
@@ -1683,7 +1702,9 @@
     "saveChanges": "Save Changes",
     "saveFailed": "Save failed",
     "saveSuccess": "Account updated",
-    "saving": "Saving..."
+    "saving": "Saving...",
+    "impactMigrationNote": "Tasks, schedules and history migrate together with the account and keep working; no reconfiguration is needed.",
+    "impactRunningNote": "If a task is running, the backend rejects the rename; wait for it to finish or cancel the run first."
   },
   "runtime": {
     "title": "Runtime diagnostics",
