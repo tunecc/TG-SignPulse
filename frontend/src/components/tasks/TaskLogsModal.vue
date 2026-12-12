@@ -4,13 +4,14 @@ import { Download, RefreshCw, Loader2 } from '@lucide/vue'
 import Modal from '../Modal.vue'
 import TaskLogsHitsPanel from './TaskLogsHitsPanel.vue'
 import TaskLogsHistoryPanel from './TaskLogsHistoryPanel.vue'
+import TaskLogsAccountOverview from './TaskLogsAccountOverview.vue'
 import TaskSignCalendar from './TaskSignCalendar.vue'
 import TaskRuleSuggestionsPanel from './TaskRuleSuggestionsPanel.vue'
 import VirtualLogViewer from '../common/VirtualLogViewer.vue'
-import { getSignTaskHistory } from '../../lib/api'
+import { getSignTaskAccountStatus, getSignTaskHistory } from '../../lib/api'
 import { getAuthToken } from '../../lib/api/core'
 import { useLatestResponseGuard } from '../../lib/latest-response'
-import type { SignTaskHistoryItem, KeywordHitRecord } from '../../lib/api'
+import type { SignTaskAccountStatusItem, SignTaskHistoryItem, KeywordHitRecord } from '../../lib/api'
 import { useI18n } from '../../composables/useI18n'
 import { useTaskHits } from '../../composables/useTaskHits'
 import { useTaskRunStream } from '../../composables/useTaskRunStream'
@@ -68,6 +69,69 @@ const isListenTask = computed(() => props.task?.isListenMode || props.task?.raw?
 
 // 请求序号守卫：弹窗关闭/切换任务时丢弃过期响应
 const logsGuard = useLatestResponseGuard()
+const accountStatusGuard = useLatestResponseGuard()
+
+// 账号执行总览：仅多账号任务启用
+const accountStatuses = ref<SignTaskAccountStatusItem[]>([])
+const accountStatusLoading = ref(false)
+const accountStatusUnavailable = ref(false)
+const selectedAccount = ref<string | null>(null)
+
+/** 任务关联的真实账号（通配符按已加载账号展开），用于判定是否多账号 */
+const taskAccountNames = computed(() => {
+  if (!props.task) return []
+  const expanded = resolveTaskRealAccounts(props.task, props.allAccounts ?? [])
+  const fallback = resolveTaskAccountNames(props.task)
+  return [...new Set(expanded.length > 0 ? expanded : fallback)]
+})
+const hasAccountOverview = computed(() => taskAccountNames.value.length > 1)
+
+/** 历史查询账号：选中账号优先；多账号默认聚合；单账号沿用原有解析 */
+const historyAccountName = computed(() => {
+  if (selectedAccount.value) return selectedAccount.value
+  if (hasAccountOverview.value) return undefined
+  if (!props.task) return undefined
+  return props.runAccount || getTaskAccountName(props.task) || undefined
+})
+
+const loadAccountStatus = async () => {
+  if (!props.task || !hasAccountOverview.value) {
+    accountStatuses.value = []
+    accountStatusLoading.value = false
+    accountStatusUnavailable.value = false
+    return
+  }
+  const seq = accountStatusGuard.next()
+  accountStatusLoading.value = true
+  accountStatusUnavailable.value = false
+  try {
+    const res = await getSignTaskAccountStatus(getAuthToken(), props.task.name)
+    if (!accountStatusGuard.isCurrent(seq)) return
+    accountStatuses.value = Array.isArray(res?.accounts) ? res.accounts : []
+  } catch (e: unknown) {
+    if (!accountStatusGuard.isCurrent(seq)) return
+    // 总览失败不阻断历史日志：只展示轻量不可用提示
+    devLog.error('Failed to fetch account status', e)
+    accountStatuses.value = []
+    accountStatusUnavailable.value = true
+  } finally {
+    if (accountStatusGuard.isCurrent(seq)) accountStatusLoading.value = false
+  }
+}
+
+const selectAccount = (account: string | null) => {
+  if (selectedAccount.value === account) return
+  selectedAccount.value = account
+  // 立即清空旧账号记录，避免切换期间误显示其他账号的历史
+  logs.value = []
+  expandedIdx.value = null
+  void loadLogs()
+}
+
+const refreshHistory = () => {
+  void loadLogs()
+  void loadAccountStatus()
+}
 
 const loadLogs = async () => {
   if (!props.task) return
@@ -75,7 +139,7 @@ const loadLogs = async () => {
   loading.value = true
   const token = getAuthToken()
   try {
-    const accountName = props.runAccount || getTaskAccountName(props.task) || undefined
+    const accountName = historyAccountName.value
     const res = await getSignTaskHistory(token, props.task.name, accountName)
     if (!logsGuard.isCurrent(seq)) return // 过期响应：已切换任务/关闭，丢弃
     logs.value = Array.isArray(res) ? res : []
@@ -155,6 +219,12 @@ watch(() => props.isOpen, (newVal) => {
     const wantHits = props.initialTab === 'hits' && isListenTask.value
     const prevTab = panelTab.value
     panelTab.value = wantHits ? 'hits' : 'history'
+    // 多账号任务默认聚合历史；手动运行指定账号时预选该账号
+    selectedAccount.value = hasAccountOverview.value ? (props.runAccount || null) : null
+    accountStatusGuard.invalidate()
+    accountStatuses.value = []
+    accountStatusUnavailable.value = false
+    accountStatusLoading.value = false
     if (props.runAccount) {
       logs.value = []
       // 换票是异步的：失败时 connect 内部会退化为轮询
@@ -162,6 +232,9 @@ watch(() => props.isOpen, (newVal) => {
     } else {
       clearLiveStatus()
       loadLogs()
+    }
+    if (hasAccountOverview.value) {
+      void loadAccountStatus()
     }
     if (isListenTask.value) {
       // tab 值未变化（上次会话已停在命中 Tab）时 panelTab watch 不会触发，需手动加载
@@ -172,9 +245,14 @@ watch(() => props.isOpen, (newVal) => {
       ensureHitsAutoRefresh()
     }
   } else {
-    // 使在途日志/命中响应失效
+    // 使在途日志/命中/账号状态响应失效
     logsGuard.invalidate()
+    accountStatusGuard.invalidate()
     logs.value = []
+    accountStatuses.value = []
+    accountStatusUnavailable.value = false
+    accountStatusLoading.value = false
+    selectedAccount.value = null
     clearRealtimeLogs()
     expandedIdx.value = null
     resetHitsState()
@@ -201,6 +279,7 @@ watch(panelTab, (tab) => {
 // 必须主动停 WS 与命中轮询，否则连接与定时器泄漏到页面关闭
 onUnmounted(() => {
   logsGuard.invalidate()
+  accountStatusGuard.invalidate()
   resetHitsState()
   disconnectWebSocket()
 })
@@ -282,10 +361,13 @@ const hitLink = (hit: KeywordHitRecord) => safeHitUrl(hit.url)
           class="ui-icon-btn disabled:opacity-50"
           :aria-label="t('common.refresh')"
           :title="t('common.refresh')"
-          :disabled="panelTab === 'history' ? loading : hitsLoading"
-          @click="panelTab === 'history' ? loadLogs() : loadHits()"
+          :disabled="panelTab === 'history' ? loading || accountStatusLoading : hitsLoading"
+          @click="panelTab === 'history' ? refreshHistory() : loadHits()"
         >
-          <RefreshCw class="w-4 h-4" :class="{'animate-spin': panelTab === 'history' ? loading : hitsLoading}" />
+          <RefreshCw
+            class="w-4 h-4"
+            :class="{ 'animate-spin': panelTab === 'history' ? loading || accountStatusLoading : hitsLoading }"
+          />
         </button>
       </div>
     </template>
@@ -367,6 +449,16 @@ const hitLink = (hit: KeywordHitRecord) => safeHitUrl(hit.url)
       />
 
       <div v-else class="space-y-4">
+        <!-- 多账号任务：账号执行总览（单账号任务保持原布局） -->
+        <TaskLogsAccountOverview
+          v-if="hasAccountOverview"
+          :accounts="accountStatuses"
+          :selected-account="selectedAccount"
+          :loading="accountStatusLoading"
+          :unavailable="accountStatusUnavailable"
+          @select="selectAccount"
+        />
+
         <!-- 实时日志虚拟滚动渲染 -->
         <div v-if="realtimeLogs.length > 0 || isRunning" class="mb-4">
           <div class="ui-section-label mb-2">{{ t('taskLogs.realtimeLogs') }}</div>
@@ -393,8 +485,11 @@ const hitLink = (hit: KeywordHitRecord) => safeHitUrl(hit.url)
           :loading="loading"
           :logs="logs"
           :expanded-idx="expandedIdx"
+          :selected-account="selectedAccount"
+          :has-account-overview="hasAccountOverview"
           :format-date="formatDate"
           @toggle-expand="toggleExpand"
+          @clear-account-filter="selectAccount(null)"
         />
       </div>
     </div>

@@ -9,7 +9,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { ref } from 'vue'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 
 const streamSpy = vi.hoisted(() => ({
   disconnect: vi.fn(),
@@ -94,11 +94,23 @@ vi.mock('../composables/useTaskHits', () => ({
   }),
 }))
 
-vi.mock('../api/sign-tasks', () => ({
-  getSignTaskHistory: vi.fn(async () => []),
+const statusSpy = vi.hoisted(() => ({
+  getSignTaskHistory: vi.fn(async () => [] as any[]),
+  getSignTaskAccountStatus: vi.fn(async () => ({
+    task_name: 'test-task',
+    total: 0,
+    accounts: [] as any[],
+  })),
+}))
+
+vi.mock('../lib/api/sign-tasks', () => ({
+  getSignTaskHistory: statusSpy.getSignTaskHistory,
+  getSignTaskAccountStatus: statusSpy.getSignTaskAccountStatus,
 }))
 
 import TaskLogsModal from '../components/tasks/TaskLogsModal.vue'
+import TaskLogsAccountOverview from '../components/tasks/TaskLogsAccountOverview.vue'
+import TaskLogsHistoryPanel from '../components/tasks/TaskLogsHistoryPanel.vue'
 import TaskSignCalendar from '../components/tasks/TaskSignCalendar.vue'
 
 const dummyTask = {
@@ -118,6 +130,12 @@ const dummyTask = {
 describe('TaskLogsModal Component Tests', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    statusSpy.getSignTaskHistory.mockResolvedValue([])
+    statusSpy.getSignTaskAccountStatus.mockResolvedValue({
+      task_name: 'test-task',
+      total: 0,
+      accounts: [],
+    })
     sharedRealtimeLogs.value = []
     sharedIsRunning.value = false
     sharedConnectionState.value = 'closed'
@@ -242,6 +260,105 @@ describe('TaskLogsModal Component Tests', () => {
     await historyTab?.trigger('click')
     expect(historyTab?.attributes('aria-selected')).toBe('true')
     expect(wrapper.findComponent(TaskSignCalendar).exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  const multiAccountTask = {
+    ...dummyTask,
+    isListenMode: false,
+    hitCount: 0,
+    raw: {
+      name: 'test-task',
+      account_name: 'acc-1',
+      account_names: ['acc-1', 'acc-2'],
+      execution_mode: 'fixed',
+    },
+  }
+
+  const mountOpened = async (task: any = dummyTask) => {
+    const wrapper = mount(TaskLogsModal, {
+      props: { isOpen: false, task },
+      global: {
+        stubs: {
+          Modal: { template: '<div><slot name="header-extra" /><slot /></div>' },
+          TaskLogsHitsPanel: true,
+          TaskRuleSuggestionsPanel: true,
+          TaskSignCalendar: true,
+          RouterLink: { template: '<a><slot /></a>' },
+        },
+      },
+    })
+    await wrapper.setProps({ isOpen: true })
+    await flushPromises()
+    return wrapper
+  }
+
+  it('shows account overview for multi-account tasks and filters history by account', async () => {
+    statusSpy.getSignTaskAccountStatus.mockResolvedValue({
+      task_name: 'test-task',
+      total: 2,
+      accounts: [
+        {
+          account_name: 'acc-1',
+          last_run: { time: new Date().toISOString(), success: true, message: '' },
+          active_run: null,
+        },
+        { account_name: 'acc-2', last_run: null, active_run: null },
+      ],
+    })
+
+    const wrapper = await mountOpened(multiAccountTask)
+
+    const overview = wrapper.findComponent(TaskLogsAccountOverview)
+    expect(overview.exists()).toBe(true)
+    expect(statusSpy.getSignTaskAccountStatus).toHaveBeenCalledWith(expect.any(String), 'test-task')
+    expect(overview.text()).toContain('acc-1')
+    expect(overview.text()).toContain('acc-2')
+    expect(overview.text()).toContain('taskLogs.accountStatus.statusSuccess')
+    expect(overview.text()).toContain('taskLogs.accountStatus.statusNever')
+    // 默认聚合：历史不传 account_name
+    expect(statusSpy.getSignTaskHistory).toHaveBeenCalledWith(expect.any(String), 'test-task', undefined)
+
+    // 点击账号 acc-2 → 只查该账号
+    const accountButtons = overview.findAll('button')
+    await accountButtons[2].trigger('click')
+    await flushPromises()
+
+    expect(statusSpy.getSignTaskHistory).toHaveBeenLastCalledWith(expect.any(String), 'test-task', 'acc-2')
+    expect(wrapper.findComponent(TaskLogsHistoryPanel).props('selectedAccount')).toBe('acc-2')
+    expect(wrapper.text()).toContain('taskLogs.accountStatus.onlyAccount')
+
+    // 回到全部账号：清除选中并恢复聚合
+    const allButton = wrapper
+      .findAll('button')
+      .find((btn) => btn.text() === 'taskLogs.accountStatus.allAccounts')
+    await allButton?.trigger('click')
+    await flushPromises()
+    expect(wrapper.findComponent(TaskLogsHistoryPanel).props('selectedAccount')).toBeNull()
+    expect(statusSpy.getSignTaskHistory).toHaveBeenLastCalledWith(expect.any(String), 'test-task', undefined)
+    wrapper.unmount()
+  })
+
+  it('hides account overview for single-account tasks', async () => {
+    const wrapper = await mountOpened(dummyTask)
+
+    expect(wrapper.findComponent(TaskLogsAccountOverview).exists()).toBe(false)
+    expect(statusSpy.getSignTaskAccountStatus).not.toHaveBeenCalled()
+    expect(statusSpy.getSignTaskHistory).toHaveBeenCalledWith(expect.any(String), 'test-task', 'acc-1')
+    wrapper.unmount()
+  })
+
+  it('keeps history loading when account status API fails', async () => {
+    statusSpy.getSignTaskAccountStatus.mockRejectedValue(new Error('500'))
+    statusSpy.getSignTaskHistory.mockResolvedValue([
+      { account_name: 'acc-1', time: '2026-12-12T00:00:00Z', success: true },
+    ])
+
+    const wrapper = await mountOpened(multiAccountTask)
+
+    expect(wrapper.text()).toContain('taskLogs.accountStatus.unavailable')
+    expect(wrapper.findComponent(TaskLogsHistoryPanel).props('logs')).toHaveLength(1)
+    expect(wrapper.text()).toContain('acc-1')
     wrapper.unmount()
   })
 })

@@ -1530,6 +1530,77 @@ class SignTaskService(SignTaskCrudMixin):
         out["active_run"] = self._resolve_active_run_for_task(out)
         return out
 
+    def get_task_account_status(self, task_name: str) -> Optional[Dict[str, Any]]:
+        """按账号汇总任务的最近执行状态与运行中摘要。
+
+        只读取每个账号任务配置中的 ``last_run`` 与内存运行状态，不扫描历史文件；
+        账号顺序沿用任务配置顺序，通配符展开为当前注册账号。
+        """
+        related = self._find_related_task_infos(task_name)
+        if not related:
+            return None
+        grouped = self._aggregate_tasks(related)
+        task = grouped[0] if grouped else None
+        if not task:
+            return None
+
+        account_names = self._normalize_account_names(
+            task.get("account_names"), task.get("account_name")
+        )
+        account_names = self._expand_account_names(account_names)
+        if "*" in account_names:
+            # 通配符暂时无法展开（无已注册账号）时，回落到真实任务副本
+            account_names = [
+                str(item.get("account_name") or "")
+                for item in related
+                if item.get("account_name") and item.get("account_name") != "*"
+            ]
+
+        last_run_by_account: Dict[str, Any] = {}
+        for account in account_names:
+            task_dir = self._resolve_task_dir(task_name, account)
+            if task_dir is None:
+                continue
+            config = read_json_safe(task_dir / "config.json", default=None)
+            if not isinstance(config, dict):
+                continue
+            last_run_by_account[account] = self._project_last_run(
+                config.get("last_run")
+            )
+
+        accounts: List[Dict[str, Any]] = []
+        for account in account_names:
+            status = summarize_active_run(
+                self._run_statuses.get(self._task_key(account, task_name))
+            )
+            accounts.append(
+                {
+                    "account_name": account,
+                    "last_run": last_run_by_account.get(account),
+                    "active_run": status,
+                }
+            )
+        return {
+            "task_name": task_name,
+            "total": len(accounts),
+            "accounts": accounts,
+        }
+
+    @staticmethod
+    def _project_last_run(last_run: Any) -> Optional[Dict[str, Any]]:
+        """把配置中的 last_run 投影为响应字段；缺失或损坏时视为未执行。"""
+        if not isinstance(last_run, dict):
+            return None
+        time = str(last_run.get("time") or "").strip()
+        success = last_run.get("success")
+        if not time or not isinstance(success, bool):
+            return None
+        return {
+            "time": time,
+            "success": success,
+            "message": str(last_run.get("message") or ""),
+        }
+
     # CRUD: create/clone/update/rename/delete 见 SignTaskCrudMixin
 
     async def get_account_chats(

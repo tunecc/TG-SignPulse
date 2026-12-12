@@ -2,7 +2,7 @@
 /**
  * 签到日志弹窗：实时流 + 历史执行记录。
  */
-import { Play } from '@lucide/vue'
+import { Clock, Play, User } from '@lucide/vue'
 import FlowLogViewer from '../FlowLogViewer.vue'
 import type { SignTaskHistoryItem } from '../../lib/api'
 import { useI18n } from '../../composables/useI18n'
@@ -27,11 +27,15 @@ defineProps<{
   loading: boolean
   logs: TargetHistory[]
   expandedIdx: number | null
+  /** 多账号任务当前筛选的账号；null 表示聚合视图 */
+  selectedAccount?: string | null
+  hasAccountOverview?: boolean
   formatDate: (dateStr: string) => string
 }>()
 
 const emit = defineEmits<{
   (e: 'toggle-expand', idx: number): void
+  (e: 'clear-account-filter'): void
 }>()
 
 /** 历史条目无后端 id，用 账号+时间+结果 组合稳定键 */
@@ -66,6 +70,24 @@ const extractPluginFromLog = (log: SignTaskHistoryItem): { pluginName?: string; 
     <span v-if="liveState && liveState !== 'running'" class="opacity-80">· {{ stateLabel(liveState, t) }}</span>
   </div>
 
+  <!-- 账号筛选提示：仅看某个账号时提供一键回到全部账号 -->
+  <div
+    v-if="selectedAccount"
+    class="mb-3 flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-[var(--sp-radius)] border border-[var(--sp-accent)] bg-[var(--sp-surface-muted)]"
+  >
+    <span class="inline-flex items-center gap-1.5 text-xs min-w-0">
+      <User class="w-3.5 h-3.5 shrink-0 text-[var(--sp-accent-text)]" aria-hidden="true" />
+      <span class="truncate text-[var(--sp-text)]">{{ t('taskLogs.accountStatus.onlyAccount', { account: selectedAccount }) }}</span>
+    </span>
+    <button
+      type="button"
+      class="text-xs font-medium text-[var(--sp-accent-text)] hover:underline cursor-pointer shrink-0"
+      @click="emit('clear-account-filter')"
+    >
+      {{ t('taskLogs.accountStatus.allAccounts') }}
+    </button>
+  </div>
+
   <!-- Loading / empty -->
   <div v-if="loading && logs.length === 0 && realtimeLogs.length === 0" class="animate-pulse space-y-2 !py-4" role="status" :aria-label="t('common.loading')">
     <div v-for="i in 3" :key="i" class="flex items-center gap-3 px-2 py-2">
@@ -75,76 +97,90 @@ const extractPluginFromLog = (log: SignTaskHistoryItem): { pluginName?: string; 
   </div>
 
   <div v-else-if="logs.length === 0 && realtimeLogs.length === 0 && !isRunning" class="ui-empty !py-10">
-    <p class="ui-empty-desc">{{ t('taskLogs.noLogs') }}</p>
+    <p class="ui-empty-desc">{{ selectedAccount ? t('taskLogs.accountStatus.noAccountLogs', { account: selectedAccount }) : t('taskLogs.noLogs') }}</p>
   </div>
 
   <!-- History -->
   <div v-if="logs.length > 0" class="space-y-3">
-    <div class="ui-section-label mb-2">{{ t('taskLogs.history') }}</div>
-    <div
+    <div class="flex items-center justify-between gap-2">
+      <div class="ui-section-label !mb-0">{{ t('taskLogs.history') }}</div>
+      <span v-if="hasAccountOverview && !selectedAccount" class="text-[11px] text-[var(--sp-text-muted)]">
+        {{ t('taskLogs.accountStatus.aggregateHint') }}
+      </span>
+    </div>
+    <article
       v-for="(log, idx) in logs"
       :key="historyItemKey(log)"
-      class="ui-card p-3 text-sm"
+      class="ui-card text-sm overflow-hidden border-l-2"
+      :class="log.success ? 'border-l-[color:var(--sp-success)]' : 'border-l-[color:var(--sp-danger)]'"
     >
-      <div class="flex items-center justify-between mb-2 gap-2">
-        <span class="font-medium flex items-center gap-3 text-[var(--sp-text)] flex-wrap">
-          <span>{{ t('taskLogs.account') }}{{ log.account_name || t('taskLogs.unknown') }}</span>
-          <span
-            class="ui-badge"
-            :class="log.success ? 'ui-badge-success' : 'ui-badge-error'"
-          >
-            <span class="ui-badge-dot" />
-            {{ log.success ? t('taskLogs.success') : t('taskLogs.failed') }}
+      <div class="p-3">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+          <div class="flex items-center gap-2 min-w-0 flex-wrap">
+            <span class="inline-flex items-center gap-1.5 min-w-0 text-[var(--sp-text)] font-medium">
+              <User class="w-3.5 h-3.5 shrink-0 text-[var(--sp-text-muted)]" aria-hidden="true" />
+              <span class="truncate max-w-[14rem]">{{ log.account_name || t('taskLogs.unknown') }}</span>
+            </span>
+            <span
+              class="ui-badge shrink-0"
+              :class="log.success ? 'ui-badge-success' : 'ui-badge-error'"
+            >
+              <span class="ui-badge-dot" />
+              {{ log.success ? t('taskLogs.success') : t('taskLogs.failed') }}
+            </span>
+          </div>
+          <span class="inline-flex items-center gap-1 text-[11px] text-[var(--sp-text-muted)] font-mono shrink-0">
+            <Clock class="w-3 h-3" aria-hidden="true" />
+            {{ formatDate(log.time || log.created_at || '') }}
           </span>
-        </span>
-        <span class="text-xs text-[var(--sp-text-muted)] font-mono shrink-0">{{ formatDate(log.time || log.created_at || '') }}</span>
-      </div>
+        </div>
 
-      <div v-if="log.last_target_message || log.bot_message" class="mt-2 text-sm text-[var(--sp-text-secondary)]">
-        <div class="ui-section-label mb-1">{{ t('taskLogs.lastResponse') }}</div>
-        <div class="whitespace-pre-wrap break-all p-2 bg-[var(--sp-surface)] border border-[var(--sp-border)] rounded-[var(--sp-radius)] text-xs text-[var(--sp-text)] font-mono">
-          {{ log.last_target_message || log.bot_message }}
+        <div v-if="log.last_target_message || log.bot_message" class="mt-2">
+          <div class="ui-section-label mb-1">{{ t('taskLogs.lastResponse') }}</div>
+          <div class="whitespace-pre-wrap break-words max-h-40 overflow-y-auto p-2 bg-[var(--sp-surface)] border border-[var(--sp-border)] rounded-[var(--sp-radius)] text-xs text-[var(--sp-text)] font-mono">
+            {{ log.last_target_message || log.bot_message }}
+          </div>
+        </div>
+
+        <div class="mt-3 flex items-center justify-between gap-2 flex-wrap">
+          <button
+            v-if="(log.flow_logs && log.flow_logs.length > 0) || log.message || log.summary"
+            type="button"
+            class="text-xs text-[var(--sp-accent-text)] hover:underline cursor-pointer"
+            @click="emit('toggle-expand', idx)"
+          >
+            {{ expandedIdx === idx ? t('taskLogs.collapseDetail') : t('taskLogs.expandDetail') }}
+          </button>
+          <span v-else />
+
+          <!-- 失败一键回放至演练场 -->
+          <router-link
+            v-if="!log.success && (log.last_target_message || log.bot_message || extractPluginFromLog(log).pluginName)"
+            :to="{
+              name: 'plugins',
+              query: {
+                ...(extractPluginFromLog(log).pluginName ? { testPlugin: extractPluginFromLog(log).pluginName } : {}),
+                ...(extractPluginFromLog(log).input ? { testInput: extractPluginFromLog(log).input } : {}),
+              },
+            }"
+            class="inline-flex items-center gap-1 text-xs text-[var(--sp-accent-text)] hover:opacity-80 font-medium transition-colors"
+          >
+            <Play class="w-3 h-3 fill-current" />
+            {{ t('settings.pluginsReplayInPlayground') }}
+          </router-link>
+        </div>
+
+        <div v-if="expandedIdx === idx" class="mt-2">
+          <FlowLogViewer
+            :aggregate-status="log.aggregate_status"
+            :targets="log.targets"
+            :lines="log.flow_logs || (log.message || log.summary ? [String(log.message || log.summary)] : [])"
+            :last-target-message="log.last_target_message || log.bot_message"
+            :truncated="!!log.flow_truncated"
+            compact
+          />
         </div>
       </div>
-
-      <div class="mt-3 flex items-center justify-between gap-2 flex-wrap">
-        <button
-          v-if="(log.flow_logs && log.flow_logs.length > 0) || log.message || log.summary"
-          type="button"
-          class="text-xs text-[var(--sp-accent-text)] hover:underline"
-          @click="emit('toggle-expand', idx)"
-        >
-          {{ expandedIdx === idx ? t('taskLogs.collapseDetail') : t('taskLogs.expandDetail') }}
-        </button>
-        <span v-else />
-
-        <!-- 失败一键回放至演练场 -->
-        <router-link
-          v-if="!log.success && (log.last_target_message || log.bot_message || extractPluginFromLog(log).pluginName)"
-          :to="{
-            name: 'plugins',
-            query: {
-              ...(extractPluginFromLog(log).pluginName ? { testPlugin: extractPluginFromLog(log).pluginName } : {}),
-              ...(extractPluginFromLog(log).input ? { testInput: extractPluginFromLog(log).input } : {}),
-            },
-          }"
-          class="inline-flex items-center gap-1 text-xs text-[var(--sp-accent-text)] hover:opacity-80 font-medium transition-colors"
-        >
-          <Play class="w-3 h-3 fill-current" />
-          {{ t('settings.pluginsReplayInPlayground') }}
-        </router-link>
-      </div>
-
-      <div v-if="expandedIdx === idx" class="mt-2">
-        <FlowLogViewer
-          :aggregate-status="log.aggregate_status"
-          :targets="log.targets"
-          :lines="log.flow_logs || (log.message || log.summary ? [String(log.message || log.summary)] : [])"
-          :last-target-message="log.last_target_message || log.bot_message"
-          :truncated="!!log.flow_truncated"
-          compact
-        />
-      </div>
-    </div>
+    </article>
   </div>
 </template>

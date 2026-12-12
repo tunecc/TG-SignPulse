@@ -24,7 +24,11 @@ from pydantic import BaseModel, Field, validator
 
 from backend.core.auth import get_current_user
 from backend.scheduler import sign_task_calendar_timezone
-from backend.schemas.sign_task import ActiveRunSummary, SignTaskOut
+from backend.schemas.sign_task import (
+    ActiveRunSummary,
+    SignTaskOut,
+    TaskAccountStatusOut,
+)
 from backend.services.sign_task_calendar import (
     DayStatus,
     RunStatus,
@@ -845,6 +849,27 @@ def get_sign_task_logs(
     return get_sign_task_service().get_active_logs(
         task_name, account_name=effective_account
     )
+
+
+@router.get("/{task_name}/account-status", response_model=TaskAccountStatusOut)
+def get_sign_task_account_status(
+    task_name: str,
+    current_user=Depends(get_current_user),
+):
+    """任务日志弹窗：按账号返回最近执行与运行中摘要（不返回流程日志）。"""
+    try:
+        task_name = validate_storage_name(task_name, field_name="task_name")
+        status = get_sign_task_service().get_task_account_status(task_name)
+        if not status:
+            raise HTTPException(status_code=404, detail="TASK_NOT_FOUND")
+        return status
+    except HTTPException:
+        raise
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(e),
+        ) from e
 
 
 @router.get("/{task_name}/history", response_model=List[TaskHistoryItem])

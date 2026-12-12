@@ -810,7 +810,28 @@
     "streamConnected": "Stream Connected",
     "streamReconnecting": "Reconnecting (attempt {attempt}, retry in {seconds}s)",
     "streamPolling": "Polling",
-    "streamClosed": "Closed"
+    "streamClosed": "Closed",
+    "accountStatus": {
+      "title": "Account Overview",
+      "allAccounts": "All Accounts",
+      "total": "{n} accounts",
+      "todayCount": "Today {n}",
+      "success": "Success {n}",
+      "failed": "Failed {n}",
+      "running": "Running {n}",
+      "statusSuccess": "Success",
+      "statusFailed": "Failed",
+      "statusRunning": "Running",
+      "statusNever": "Not run",
+      "todayDone": "Ran today",
+      "todayPending": "Not today",
+      "noTime": "Never run",
+      "unavailable": "Account status unavailable; history remains available",
+      "empty": "No account status",
+      "onlyAccount": "Showing: {account}",
+      "noAccountLogs": "No runs for {account}",
+      "aggregateHint": "Showing all accounts"
+    }
   },
   "logs": {
     "taskLogs": "Task Execution Logs",

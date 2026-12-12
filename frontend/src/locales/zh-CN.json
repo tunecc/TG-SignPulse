@@ -810,7 +810,28 @@
     "streamConnected": "实时流已连接",
     "streamReconnecting": "重连中 (第 {attempt} 次，{seconds} 秒后重试)",
     "streamPolling": "轮询中",
-    "streamClosed": "已关闭"
+    "streamClosed": "已关闭",
+    "accountStatus": {
+      "title": "账号执行总览",
+      "allAccounts": "全部账号",
+      "total": "共 {n} 个账号",
+      "todayCount": "今日已执行 {n}",
+      "success": "成功 {n}",
+      "failed": "失败 {n}",
+      "running": "执行中 {n}",
+      "statusSuccess": "成功",
+      "statusFailed": "失败",
+      "statusRunning": "执行中",
+      "statusNever": "未执行",
+      "todayDone": "今日已执行",
+      "todayPending": "今日未执行",
+      "noTime": "从未执行",
+      "unavailable": "账号状态暂不可用，历史日志仍可查看",
+      "empty": "暂无账号状态",
+      "onlyAccount": "仅看：{account}",
+      "noAccountLogs": "{account} 暂无执行记录",
+      "aggregateHint": "已展示全部账号记录"
+    }
   },
   "logs": {
     "taskLogs": "任务执行日志",

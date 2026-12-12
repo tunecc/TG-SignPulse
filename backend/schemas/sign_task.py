@@ -24,6 +24,22 @@ class ActiveRunSummary(BaseModel):
     wait_seconds: Optional[float] = None
 
 
+class TaskAccountStatusItem(BaseModel):
+    """单个账号在指定任务下的最近执行与运行中摘要。"""
+
+    account_name: str
+    last_run: Optional[LastRunInfo] = None
+    active_run: Optional[ActiveRunSummary] = None
+
+
+class TaskAccountStatusOut(BaseModel):
+    """任务日志弹窗的账号执行总览（只读、轻量，不扫描历史文件）。"""
+
+    task_name: str
+    total: int = 0
+    accounts: List[TaskAccountStatusItem] = Field(default_factory=list)
+
+
 class SignTaskOut(BaseModel):
     revision: Optional[str] = None
     name: str

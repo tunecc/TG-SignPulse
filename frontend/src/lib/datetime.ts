@@ -83,18 +83,8 @@ export function formatLogTime(value?: DateInput, fallback = ''): string {
   const d = parseDateInput(value)
   if (!d) return resolveInvalidFallback(value, fallback)
 
-  const hkDateKey = (date: Date) =>
-    new Intl.DateTimeFormat('en-US', {
-      timeZone: panelTimezone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    })
-      .format(date)
-      .replace(/\//g, '-')
-
   const time = formatTimeOnly(d, fallback)
-  if (hkDateKey(d) === hkDateKey(new Date())) return time
+  if (panelDateKey(d) === panelDateKey(new Date())) return time
 
   const monthDay = new Intl.DateTimeFormat('en-US', {
     timeZone: panelTimezone,
@@ -102,6 +92,25 @@ export function formatLogTime(value?: DateInput, fallback = ''): string {
     day: '2-digit',
   }).format(d)
   return `${monthDay} ${time}`
+}
+
+/** 按面板展示时区生成日期键（YYYY-MM-DD，用于同日比较）。 */
+function panelDateKey(date: Date): string {
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: panelTimezone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  })
+    .format(date)
+    .replace(/\//g, '-')
+}
+
+/** 判断时间是否与 `now`（默认当前时间）处于面板展示时区的同一天。 */
+export function isSamePanelDay(value?: DateInput, now: Date = new Date()): boolean {
+  const d = parseDateInput(value)
+  if (!d) return false
+  return panelDateKey(d) === panelDateKey(now)
 }
 
 /**

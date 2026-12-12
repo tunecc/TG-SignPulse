@@ -332,6 +332,26 @@ export const getSignTaskHistory = (
   );
 };
 
+export interface SignTaskAccountStatusItem {
+  account_name: string;
+  last_run: LastRunInfo | null;
+  active_run: ActiveRunSummary | null;
+}
+
+export interface SignTaskAccountStatus {
+  task_name: string;
+  total: number;
+  accounts: SignTaskAccountStatusItem[];
+}
+
+/** 任务日志弹窗：按账号获取最近执行与运行中摘要（轻量，不含流程日志）。 */
+export const getSignTaskAccountStatus = (token: string, name: string) =>
+  request<SignTaskAccountStatus>(
+    `/sign-tasks/${encodeURIComponent(name)}/account-status`,
+    {},
+    token
+  );
+
 // ─── 新版签到任务批量操作 ───
 
 export type SignBatchAction = "enable" | "disable" | "delete" | "run";
