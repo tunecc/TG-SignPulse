@@ -27,7 +27,7 @@ const ACTION_TYPE_MAP: Record<number, TaskActionType> = {
 
 const DEFAULT_CMD_PREFIX = '/start'
 
-export const DEFAULT_REPLY_SUCCESS_PATTERNS = [
+const PREVIOUS_REPLY_SUCCESS_PATTERNS = [
   "签到成功",
   "打卡成功",
   "(已|今天已|今日已)签到",
@@ -36,6 +36,11 @@ export const DEFAULT_REPLY_SUCCESS_PATTERNS = [
   "连续签到.+?天",
   "出席率\\s*成功",
   "(?i)(?:success|successfully|checked[- ]?in)",
+]
+
+export const DEFAULT_REPLY_SUCCESS_PATTERNS = [
+  ...PREVIOUS_REPLY_SUCCESS_PATTERNS,
+  '每日成功出勤',
 ]
 
 export const DEFAULT_REPLY_FAILURE_PATTERNS = [
@@ -55,6 +60,7 @@ export function upgradeReplyPatterns(patterns: string[] | undefined, success: bo
     ? [
         ['签到成功'],
         ['出席率\\s*成功', '签到成功', '操作成功'],
+        PREVIOUS_REPLY_SUCCESS_PATTERNS,
         [
           "签到成功",
           "打卡成功",
@@ -170,8 +176,8 @@ export function parseSingleAction(raw: RawTaskAction): TaskActionItem[] {
     if (Array.isArray(raw.reply_failure_patterns)) {
       item.reply_failure_patterns = upgradeReplyPatterns(raw.reply_failure_patterns, false)
     }
-    if (raw.reply_timeout_seconds !== undefined) {
-      item.reply_timeout_seconds = raw.reply_timeout_seconds
+    if (raw.reply_timeout_seconds != null && Number(raw.reply_timeout_seconds) > 0) {
+      item.reply_timeout_seconds = Number(raw.reply_timeout_seconds)
     }
     if (Array.isArray(raw.reply_retry_keywords)) {
       item.reply_retry_keywords = [...raw.reply_retry_keywords]
@@ -405,7 +411,6 @@ export function actionsToFlowSteps(actions: BuiltAction[]): FlowStep[] {
       const failurePatterns = cleanedFailure.length > 0
         ? upgradeReplyPatterns(cleanedFailure, false)
         : [...DEFAULT_REPLY_FAILURE_PATTERNS]
-      const timeout = act.reply_timeout_seconds !== undefined ? Number(act.reply_timeout_seconds) : 90
       const cleanedRetry = act.reply_retry_keywords?.map(s => s.trim()).filter(Boolean) || []
       const retryKeywords = cleanedRetry.length > 0
         ? cleanedRetry
@@ -419,13 +424,13 @@ export function actionsToFlowSteps(actions: BuiltAction[]): FlowStep[] {
         event_type: 'ANY',
         success_patterns: successPatterns,
         failure_patterns: failurePatterns,
-        timeout_seconds: timeout,
         retry_keywords: retryKeywords,
         retry_interval: retryInterval,
         max_retries: maxRetries,
         next_step_id: nextStepId,
         on_failure_step_id: 'FAIL',
       }
+      if (act.reply_timeout_seconds !== undefined) step.timeout_seconds = act.reply_timeout_seconds
       if (act.semantic_result) step.semantic_result = { ...act.semantic_result }
       steps.push(step)
     }
@@ -510,9 +515,9 @@ export function parseStepsToActions(steps: FlowStep[]): TaskActionItem[] | null 
           actionItem.reply_failure_patterns = Array.isArray(nextStep.failure_patterns)
             ? upgradeReplyPatterns(nextStep.failure_patterns, false)
             : []
-          actionItem.reply_timeout_seconds = nextStep.timeout_seconds !== undefined
-            ? Number(nextStep.timeout_seconds)
-            : 90
+          if (nextStep.timeout_seconds != null && Number(nextStep.timeout_seconds) > 0) {
+            actionItem.reply_timeout_seconds = Number(nextStep.timeout_seconds)
+          }
           if (Array.isArray(nextStep.retry_keywords)) {
             actionItem.reply_retry_keywords = [...nextStep.retry_keywords]
           }

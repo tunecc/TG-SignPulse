@@ -6,6 +6,7 @@ import type { ActiveRunSummary } from '../../lib/api'
 import { useI18n } from '../../composables/useI18n'
 import { isRunInProgress } from '../../lib/run-status'
 import { isBroadcastTask } from '../../lib/broadcast-task-form'
+import { resolveTaskAccountNames } from '../../lib/task-list-map'
 import ToneBadge from '../ToneBadge.vue'
 
 const props = defineProps<{
@@ -44,6 +45,15 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+
+const accountLabel = computed(() => {
+  const { raw } = props.task
+  if (raw.account_name === '*' || raw.account_names?.includes('*')) {
+    return t('tasks.allAccounts')
+  }
+  const names = resolveTaskAccountNames(props.task).join(' · ')
+  return names ? t('tasks.accountNames', { names }) : ''
+})
 
 const cancelKey = () => {
   const ar = props.taskActiveRun
@@ -85,6 +95,9 @@ const broadcastBatch = computed(() => isBroadcastTask(props.task.raw))
       <div class="flex-1 min-w-0 space-y-1.5">
         <div class="text-sm font-medium text-[var(--sp-text)] truncate" :title="task.name">
           {{ task.name }}
+        </div>
+        <div v-if="accountLabel" class="break-words text-xs text-[var(--sp-text-secondary)]" :title="accountLabel">
+          {{ accountLabel }}
         </div>
         <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--sp-text-muted)]">
           <span
