@@ -73,6 +73,83 @@ def test_broadcast_batch_id_roundtrip_clone_and_clear(service: SignTaskService):
     assert detached_copy["broadcast_batch_detached"] is True
 
 
+def test_clone_legacy_broadcast_task_without_batch_id_keeps_broadcast(
+    service: SignTaskService,
+):
+    """旧版群发任务仅靠 `群发_` 前缀识别，克隆并改名后仍应独立成批。"""
+    service.create_task(
+        task_name="群发_群A_1001",
+        sign_at="09:00",
+        chats=CHAT,
+        account_name="acc1",
+    )
+    source = service.get_task("群发_群A_1001", account_name="acc1")
+    assert source["broadcast_batch_id"] == ""
+
+    cloned = service.clone_task("群发_群A_1001", "金鼎", account_name="acc1")
+    assert cloned["name"] == "金鼎"
+    assert cloned["broadcast_batch_id"]
+    assert cloned["broadcast_batch_detached"] is False
+    # 旧版源任务保持原形态，不因克隆被补写批次标识
+    assert (
+        service.get_task("群发_群A_1001", account_name="acc1")["broadcast_batch_id"]
+        == ""
+    )
+
+
+def test_clone_detached_legacy_named_task_stays_plain(service: SignTaskService):
+    """已解除批次的 `群发_` 命名任务，克隆后不能被前缀重新归组。"""
+    service.create_task(
+        task_name="群发_群B_2002",
+        sign_at="09:00",
+        chats=CHAT,
+        account_name="acc1",
+    )
+    service.update_task(
+        "群发_群B_2002",
+        account_name="acc1",
+        broadcast_batch_id="",
+        broadcast_batch_detached=True,
+    )
+
+    cloned = service.clone_task("群发_群B_2002", "群B副本", account_name="acc1")
+    assert cloned["broadcast_batch_id"] == ""
+    assert cloned["broadcast_batch_detached"] is True
+
+
+def test_convert_plain_task_to_broadcast_keeps_config_and_history(
+    service: SignTaskService,
+):
+    """普通任务转为群发只写批次字段，任务动作与历史记录保持不变。"""
+    service.create_task(
+        task_name="金鼎", sign_at="09:00", chats=CHAT, account_name="acc1"
+    )
+    before = service.get_task("金鼎", account_name="acc1")
+    history_file = service.history_store.get_history_file_path("acc1", "金鼎")
+    history_file.parent.mkdir(parents=True, exist_ok=True)
+    history_file.write_text(
+        json.dumps([{"created_at": "2026-12-13T00:00:00Z"}]), "utf-8"
+    )
+
+    updated = service.update_task(
+        "金鼎",
+        account_name="acc1",
+        field_mask=["broadcast_batch_id", "broadcast_batch_detached"],
+        revision=before["revision"],
+        broadcast_batch_id="convert_batch_1",
+        broadcast_batch_detached=False,
+    )
+
+    assert updated["broadcast_batch_id"] == "convert_batch_1"
+    assert updated["broadcast_batch_detached"] is False
+    assert updated["name"] == "金鼎"
+    assert updated["chats"] == before["chats"]
+    assert updated["sign_at"] == before["sign_at"]
+    assert json.loads(history_file.read_text("utf-8")) == [
+        {"created_at": "2026-12-13T00:00:00Z"}
+    ]
+
+
 def test_normalize_broadcast_batch_id_rejects_invalid():
     assert normalize_broadcast_batch_id("") == ""
     assert normalize_broadcast_batch_id(" batch_1-A ") == "batch_1-A"

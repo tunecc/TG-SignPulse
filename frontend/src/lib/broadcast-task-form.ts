@@ -286,6 +286,19 @@ export function buildBroadcastBatchUpdate(
   }
 }
 
+/** 普通任务转为单任务群发批次：只写批次标识，任务配置与历史保持不变。 */
+export function buildConvertToBroadcastUpdate(
+  task: SignTask,
+  batchId: string,
+): UpdateSignTaskRequest {
+  return {
+    revision: task.revision,
+    field_mask: ['broadcast_batch_id', 'broadcast_batch_detached'],
+    broadcast_batch_id: String(batchId || '').trim(),
+    broadcast_batch_detached: false,
+  }
+}
+
 /** 从批次中移除会话：只清空批次标识，保留任务与历史。 */
 export function buildBroadcastDetachUpdate(task: SignTask): UpdateSignTaskRequest {
   return {

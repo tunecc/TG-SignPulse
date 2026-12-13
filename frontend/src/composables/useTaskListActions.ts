@@ -8,6 +8,7 @@ import {
   toggleSignTaskEnabled,
   batchSignTasks,
   cloneSignTask,
+  updateSignTask,
 } from '../lib/api'
 import { getAuthToken } from '../lib/api/core'
 import type { SignTask } from '../lib/api'
@@ -18,6 +19,11 @@ import {
   resolveTaskAccountName,
   resolveTaskRealAccounts,
 } from '../lib/task-list-map'
+import {
+  buildConvertToBroadcastUpdate,
+  createBroadcastBatchId,
+  isBroadcastTask,
+} from '../lib/broadcast-task-form'
 import { useI18n } from './useI18n'
 import { useToast } from './useToast'
 import { useConfirm } from './useConfirm'
@@ -43,6 +49,8 @@ export function useTaskListActions(options: {
   const runBusyKey = ref('')
   /** 单任务删除 busy 键：确认后的删除请求在途时禁用删除按钮 */
   const deleteBusyKey = ref('')
+  /** 转为群发 busy 键：转换请求在途时防连点 */
+  const convertBusyKey = ref('')
   const showCloneModal = ref(false)
   const cloneSource = ref<TaskUiItem | null>(null)
   const runMenuTask = ref<TaskUiItem | null>(null)
@@ -170,6 +178,40 @@ export function useTaskListActions(options: {
     }
   }
 
+  /**
+   * 把普通任务转为单任务群发批次。
+   *
+   * 只写入新的批次标识，任务配置与历史不变；转换后列表按群发任务展示，
+   * 并使用批次编辑页继续维护。
+   */
+  const handleConvertToBroadcast = async (task: TaskUiItem) => {
+    if (convertBusyKey.value || isBroadcastTask(task.raw)) return
+    const ok = await confirm({
+      title: t('tasks.convertBroadcastTitle'),
+      message: t('tasks.convertBroadcastConfirm', { name: task.name }),
+      confirmText: t('tasks.convertBroadcast'),
+    })
+    if (!ok) return
+    convertBusyKey.value = task.name
+    const token = getAuthToken()
+    try {
+      await updateSignTask(
+        token,
+        task.name,
+        buildConvertToBroadcastUpdate(task.raw, createBroadcastBatchId()),
+        getTaskAccountName(task.raw) || undefined,
+      )
+      toast.success(t('tasks.convertBroadcastSuccess'))
+      await options.loadTasks()
+    } catch (e: unknown) {
+      toast.error(
+        `${t('tasks.convertBroadcastFailed')}: ${getLocalizedErrorMessage(e, t, t('tasks.unknownError'))}`,
+      )
+    } finally {
+      convertBusyKey.value = ''
+    }
+  }
+
   const handleToggleEnabled = async (task: TaskUiItem) => {
     if (toggleBusyKey.value) return
     toggleBusyKey.value = task.name
@@ -226,6 +268,7 @@ export function useTaskListActions(options: {
     toggleBusyKey,
     runBusyKey,
     deleteBusyKey,
+    convertBusyKey,
     showCloneModal,
     cloneSource,
     runMenuTask,
@@ -238,6 +281,7 @@ export function useTaskListActions(options: {
     closeCloneModal,
     submitClone,
     handleDelete,
+    handleConvertToBroadcast,
     handleToggleEnabled,
     handleRun,
     doRun,

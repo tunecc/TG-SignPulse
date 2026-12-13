@@ -48,6 +48,10 @@ MAX_TASK_TAGS = 20
 # 群发批次标识允许字母、数字、下划线与连字符，长度上限防止把任意长文本写进配置
 _BROADCAST_BATCH_ID_MAX = 64
 
+# 旧版群发任务没有批次标识，只能按创建时的任务名前缀识别；与前端
+# `BROADCAST_TASK_NAME_PREFIX` 保持一致，避免两端判定漂移。
+BROADCAST_TASK_NAME_PREFIX = "群发_"
+
 
 def normalize_broadcast_batch_id(value: Any) -> str:
     """规范化群发批次标识：空值表示普通任务，非法字符直接拒绝。"""

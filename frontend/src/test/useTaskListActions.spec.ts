@@ -38,6 +38,7 @@ const api = vi.hoisted(() => ({
   deleteSignTask: vi.fn(),
   toggleSignTaskEnabled: vi.fn(),
   startSignTaskRun: vi.fn(),
+  updateSignTask: vi.fn(),
 }))
 
 vi.mock('../lib/api', () => api)
@@ -292,5 +293,63 @@ describe('useTaskListActions', () => {
     expect(toastSpy.error).toHaveBeenCalled()
     expect(onRunStarted).not.toHaveBeenCalled()
     expect(openLogsAfterRun).not.toHaveBeenCalled()
+  })
+
+  it('handleConvertToBroadcast 确认后写入新批次并刷新列表', async () => {
+    api.updateSignTask.mockResolvedValue({})
+    const task = makeTaskUi({ name: '金鼎', raw: { name: '金鼎', revision: 'rev-2' } })
+    const { actions, loadTasks } = setup([task])
+
+    await actions.handleConvertToBroadcast(task)
+
+    expect(confirmMock.confirm).toHaveBeenCalledTimes(1)
+    expect(api.updateSignTask).toHaveBeenCalledTimes(1)
+    const [, name, payload, accountName] = api.updateSignTask.mock.calls[0]
+    expect(name).toBe('金鼎')
+    expect(accountName).toBe('acc1')
+    expect(payload.revision).toBe('rev-2')
+    expect(payload.field_mask).toEqual(['broadcast_batch_id', 'broadcast_batch_detached'])
+    expect(payload.broadcast_batch_id).toMatch(/^[0-9A-Za-z_-]+$/)
+    expect(payload.broadcast_batch_id.length).toBeGreaterThan(0)
+    expect(payload.broadcast_batch_detached).toBe(false)
+    expect(toastSpy.success).toHaveBeenCalled()
+    expect(loadTasks).toHaveBeenCalledTimes(1)
+  })
+
+  it('handleConvertToBroadcast 取消确认时不请求也不刷新', async () => {
+    confirmMock.confirm.mockResolvedValueOnce(false)
+    const task = makeTaskUi({ name: '金鼎', raw: { name: '金鼎' } })
+    const { actions, loadTasks } = setup([task])
+
+    await actions.handleConvertToBroadcast(task)
+
+    expect(api.updateSignTask).not.toHaveBeenCalled()
+    expect(loadTasks).not.toHaveBeenCalled()
+  })
+
+  it('handleConvertToBroadcast 失败时提示错误且不刷新列表', async () => {
+    api.updateSignTask.mockRejectedValue(new Error('boom'))
+    const task = makeTaskUi({ name: '金鼎', raw: { name: '金鼎' } })
+    const { actions, loadTasks } = setup([task])
+
+    await actions.handleConvertToBroadcast(task)
+
+    expect(toastSpy.error).toHaveBeenCalled()
+    expect(loadTasks).not.toHaveBeenCalled()
+    expect(actions.convertBusyKey.value).toBe('')
+  })
+
+  it('handleConvertToBroadcast 对已是群发的任务直接忽略', async () => {
+    const task = makeTaskUi({
+      name: '群发_群A_1',
+      raw: { name: '群发_群A_1', broadcast_batch_id: 'batch_1' },
+    })
+    const { actions, loadTasks } = setup([task])
+
+    await actions.handleConvertToBroadcast(task)
+
+    expect(confirmMock.confirm).not.toHaveBeenCalled()
+    expect(api.updateSignTask).not.toHaveBeenCalled()
+    expect(loadTasks).not.toHaveBeenCalled()
   })
 })

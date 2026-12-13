@@ -530,6 +530,17 @@ class SignTaskCrudMixin:
             random_seconds = int(src.get("random_seconds") or 0)
         except (TypeError, ValueError):
             random_seconds = 0
+        from backend.services.sign_task_config_build import BROADCAST_TASK_NAME_PREFIX
+
+        # 群发来源判定：带批次标识，或旧版群发任务（`群发_` 前缀且未解除批次）。
+        # 旧版任务没有标识时只能靠前缀识别，克隆后名字可能被改成普通名字，
+        # 若只按标识判断，克隆体会退化成普通任务。
+        src_batch_id = str(src.get("broadcast_batch_id") or "").strip()
+        src_detached = bool(src.get("broadcast_batch_detached"))
+        src_is_broadcast = bool(src_batch_id) or (
+            not src_detached
+            and str(src.get("name") or "").startswith(BROADCAST_TASK_NAME_PREFIX)
+        )
         return self.create_task(
             task_name=new_name,
             sign_at=str(src.get("sign_at") or "08:00"),
@@ -568,13 +579,11 @@ class SignTaskCrudMixin:
             metric_rules=list(src.get("metric_rules"))
             if isinstance(src.get("metric_rules"), list)
             else None,
-            # 克隆群发任务会生成一个新的单任务批次，避免克隆体混入原批次
-            broadcast_batch_id=uuid.uuid4().hex
-            if str(src.get("broadcast_batch_id") or "").strip()
-            else "",
+            # 克隆群发任务会生成一个新的单任务批次，避免克隆体混入原批次；
+            # 旧版群发任务同样独立成批，克隆体不再因改名丢失群发属性。
+            broadcast_batch_id=uuid.uuid4().hex if src_is_broadcast else "",
             # 已解除批次关联的任务克隆后仍是普通任务，不因 `群发_` 前缀重新归组
-            broadcast_batch_detached=bool(src.get("broadcast_batch_detached"))
-            and not str(src.get("broadcast_batch_id") or "").strip(),
+            broadcast_batch_detached=src_detached and not src_batch_id,
         )
 
     def rename_task(

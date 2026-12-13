@@ -379,7 +379,13 @@
     "runAlreadyFinished": "该任务运行已结束",
     "broadcastBatch": "群发",
     "broadcastBatchHint": "群发批次任务，编辑时统一修改账号、时间、动作与目标会话",
-    "editBatch": "编辑批次"
+    "editBatch": "编辑批次",
+    "convertBroadcast": "转为群发",
+    "convertBroadcastHint": "把普通任务转为单任务群发批次，转换后可用批次编辑，历史保留",
+    "convertBroadcastTitle": "转为群发批次",
+    "convertBroadcastConfirm": "确定把任务「{name}」转为群发批次？转换后编辑会进入批次编辑，历史记录保留。",
+    "convertBroadcastSuccess": "已转为群发任务",
+    "convertBroadcastFailed": "转为群发失败"
   },
   "broadcastTask": {
     "back": "返回任务列表",

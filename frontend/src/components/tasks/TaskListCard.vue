@@ -19,6 +19,8 @@ const props = defineProps<{
   runBusyKey?: string
   /** 删除请求在途的键（匹配 task.name 时禁用删除按钮防连点） */
   deleteBusyKey?: string
+  /** 转为群发请求在途的键（匹配 task.name 时禁用按钮并转圈） */
+  convertBusyKey?: string
   runMenuOpen?: boolean
   runMenuAccounts?: string[]
   taskActiveRun: ActiveRunSummary | null
@@ -36,6 +38,7 @@ const emit = defineEmits<{
   (e: 'run-account', task: TaskUiItem, account: string): void
   (e: 'open-logs', task: TaskUiItem, tab?: 'history' | 'hits' | null, accountName?: string): void
   (e: 'clone', task: TaskUiItem): void
+  (e: 'convert-broadcast', task: TaskUiItem): void
   (e: 'edit', task: TaskUiItem): void
   (e: 'delete', task: TaskUiItem): void
 }>()
@@ -265,6 +268,22 @@ const broadcastBatch = computed(() => isBroadcastTask(props.task.raw))
         <span v-if="cloneBusy" class="ui-spinner !w-3.5 !h-3.5 !border-2" aria-hidden="true" />
         <Copy v-else class="w-3.5 h-3.5" />
         <span>{{ t('tasks.clone') }}</span>
+      </button>
+      <button
+        v-if="!broadcastBatch"
+        type="button"
+        class="ui-row-action cursor-pointer"
+        :title="t('tasks.convertBroadcastHint')"
+        :disabled="convertBusyKey === task.name"
+        @click="convertBusyKey !== task.name && emit('convert-broadcast', task)"
+      >
+        <span
+          v-if="convertBusyKey === task.name"
+          class="ui-spinner !w-3.5 !h-3.5 !border-2"
+          aria-hidden="true"
+        />
+        <Megaphone v-else class="w-3.5 h-3.5" />
+        <span>{{ t('tasks.convertBroadcast') }}</span>
       </button>
       <button
         type="button"

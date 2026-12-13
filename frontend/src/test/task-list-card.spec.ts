@@ -72,3 +72,27 @@ describe('TaskListCard run button', () => {
     expect(wrapper.emitted('run')).toBeUndefined()
   })
 })
+
+describe('TaskListCard broadcast conversion', () => {
+  it('普通任务显示「转为群发」按钮并触发事件', async () => {
+    const wrapper = mountCard()
+    const btn = wrapper.findAll('button').find((b) => b.text().includes('convertBroadcast'))
+    expect(btn).toBeDefined()
+    await btn!.trigger('click')
+    expect(wrapper.emitted('convert-broadcast')).toHaveLength(1)
+  })
+
+  it('群发任务不显示「转为群发」按钮', () => {
+    const wrapper = mountCard({ raw: { broadcast_batch_id: 'batch_1' } })
+    const btn = wrapper.findAll('button').find((b) => b.text().includes('convertBroadcast'))
+    expect(btn).toBeUndefined()
+  })
+
+  it('转换请求在途时按钮禁用', async () => {
+    const wrapper = mountCard({ props: { convertBusyKey: 't1' } })
+    const btn = wrapper.findAll('button').find((b) => b.text().includes('convertBroadcast'))
+    expect((btn!.element as HTMLButtonElement).disabled).toBe(true)
+    await btn!.trigger('click')
+    expect(wrapper.emitted('convert-broadcast')).toBeUndefined()
+  })
+})

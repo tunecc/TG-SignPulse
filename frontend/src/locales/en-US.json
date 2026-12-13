@@ -379,7 +379,13 @@
     "runAlreadyFinished": "Task run has already finished",
     "broadcastBatch": "Broadcast",
     "broadcastBatchHint": "Broadcast batch task; edit accounts, time, actions and target chats together.",
-    "editBatch": "Edit batch"
+    "editBatch": "Edit batch",
+    "convertBroadcast": "Convert to broadcast",
+    "convertBroadcastHint": "Turn this task into a single-task broadcast batch; batch editing becomes available and history is kept.",
+    "convertBroadcastTitle": "Convert to broadcast batch",
+    "convertBroadcastConfirm": "Convert task \"{name}\" into a broadcast batch? Editing will open batch edit and history is kept.",
+    "convertBroadcastSuccess": "Task converted to broadcast",
+    "convertBroadcastFailed": "Failed to convert to broadcast"
   },
   "broadcastTask": {
     "back": "Back to tasks",

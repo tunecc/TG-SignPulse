@@ -227,6 +227,7 @@ const {
   toggleBusyKey,
   runBusyKey,
   deleteBusyKey,
+  convertBusyKey,
   showCloneModal,
   cloneSource,
   runMenuTask,
@@ -237,6 +238,7 @@ const {
   closeCloneModal,
   submitClone,
   handleDelete,
+  handleConvertToBroadcast,
   handleToggleEnabled,
   handleRun,
   doRun,
@@ -528,6 +530,7 @@ const openLogs = (task: TaskUiItem, tab: 'history' | 'hits' | null = null, accou
       :toggle-busy-key="toggleBusyKey"
       :run-busy-key="runBusyKey"
       :delete-busy-key="deleteBusyKey"
+      :convert-busy-key="convertBusyKey"
       :run-menu-open="runMenuTask === task"
       :run-menu-accounts="runMenuAccounts"
       v-bind="runCardProps(task)"
@@ -538,6 +541,7 @@ const openLogs = (task: TaskUiItem, tab: 'history' | 'hits' | null = null, accou
       @run-account="(task, acc) => doRun(task, acc)"
       @open-logs="(task, tab, acc) => openLogs(task, tab ?? null, acc)"
       @clone="openCloneModal"
+      @convert-broadcast="handleConvertToBroadcast"
       @edit="openEdit"
       @delete="handleDelete"
     />

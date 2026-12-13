@@ -5,6 +5,7 @@ import {
   buildBroadcastCreatePlans,
   buildBroadcastDetachUpdate,
   buildBroadcastDraftFromTasks,
+  buildConvertToBroadcastUpdate,
   broadcastBatchSignature,
   isBroadcastTask,
   resolveBroadcastBatchTasks,
@@ -212,6 +213,15 @@ describe('broadcast batch helpers', () => {
     const legacy = task({ name: '群发_群B_n1002' })
     expect(resolveBroadcastBatchTasks([detached, legacy], detached)).toEqual([detached])
     expect(resolveBroadcastBatchTasks([detached, legacy], legacy)).toEqual([legacy])
+  })
+
+  it('普通任务转为群发只写入批次标识并保留其他配置', () => {
+    const update = buildConvertToBroadcastUpdate(task({ name: '金鼎', revision: 'rev-1' }), 'batch_9')
+    expect(update.revision).toBe('rev-1')
+    expect(update.field_mask).toEqual(['broadcast_batch_id', 'broadcast_batch_detached'])
+    expect(update.broadcast_batch_id).toBe('batch_9')
+    expect(update.broadcast_batch_detached).toBe(false)
+    expect(isBroadcastTask({ name: '金鼎', broadcast_batch_id: 'batch_9', broadcast_batch_detached: false })).toBe(true)
   })
 
   it('新建群发任务共用同一个批次标识', () => {
