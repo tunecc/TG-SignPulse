@@ -1,9 +1,10 @@
 /**
  * FlowLogViewer: 测试结构化日志与最后返回内容（lastTargetMessage）的高对比度与响应式渲染。
  */
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 import FlowLogViewer from '../components/FlowLogViewer.vue'
+import { copyToClipboard } from '../lib/clipboard'
 
 vi.mock('../composables/useI18n', () => ({
   useI18n: () => ({
@@ -25,6 +26,10 @@ vi.mock('../composables/useToast', () => ({
     success: vi.fn(),
     error: vi.fn(),
   }),
+}))
+
+vi.mock('../lib/clipboard', () => ({
+  copyToClipboard: vi.fn(),
 }))
 
 describe('FlowLogViewer', () => {
@@ -64,5 +69,49 @@ describe('FlowLogViewer', () => {
     const container = wrapper.find('[data-testid="last-target-response"]')
     expect(container.exists()).toBe(true)
     expect(container.classes()).toContain('text-[11px]')
+  })
+
+  it('复制成功时按钮反馈「已复制」', async () => {
+    vi.mocked(copyToClipboard).mockResolvedValueOnce(true)
+    const wrapper = mount(FlowLogViewer, {
+      props: {
+        lines: ['步骤 A 执行成功'],
+        lastTargetMessage: '签到成功',
+      },
+    })
+
+    const button = wrapper
+      .findAll('button')
+      .find((item) => item.text().includes('复制'))
+    expect(button).toBeTruthy()
+    await button!.trigger('click')
+    await flushPromises()
+
+    expect(button!.text()).toContain('已复制')
+    expect(vi.mocked(copyToClipboard)).toHaveBeenCalledWith(
+      expect.stringContaining('签到成功')
+    )
+    wrapper.unmount()
+  })
+
+  it('复制失败时按钮保持「复制」，不进入「已复制」状态', async () => {
+    vi.mocked(copyToClipboard).mockResolvedValueOnce(false)
+    const wrapper = mount(FlowLogViewer, {
+      props: {
+        lines: ['步骤 A 执行成功'],
+        lastTargetMessage: '签到成功',
+      },
+    })
+
+    const button = wrapper
+      .findAll('button')
+      .find((item) => item.text().includes('复制'))
+    expect(button).toBeTruthy()
+    await button!.trigger('click')
+    await flushPromises()
+
+    expect(button!.text()).toContain('复制')
+    expect(button!.text()).not.toContain('已复制')
+    wrapper.unmount()
   })
 })

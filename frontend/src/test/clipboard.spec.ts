@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { copyToClipboard } from '../lib/clipboard'
+import { CLIPBOARD_HELPER_ATTR, copyToClipboard } from '../lib/clipboard'
 
 describe('copyToClipboard', () => {
   // createElement 等被 spy 的方法必须还原，否则后续用例二次 spy 会得到失效的实现
@@ -95,5 +95,36 @@ describe('copyToClipboard', () => {
     // 仅第一次尝试使用 readonly，重试时不再设置 readonly
     expect(readonlySeen).toEqual([''])
     expect(document.querySelectorAll('textarea')).toHaveLength(0)
+  })
+
+  it('降级复制的 textarea 带辅助标记，复制后焦点回到触发元素', async () => {
+    Object.assign(navigator, {
+      clipboard: {
+        writeText: vi.fn().mockRejectedValue(new Error('permission denied')),
+      },
+    })
+
+    const trigger = document.createElement('button')
+    document.body.appendChild(trigger)
+    trigger.focus()
+
+    let helperFocusedAtCopy = false
+    document.execCommand = vi.fn().mockImplementation(() => {
+      helperFocusedAtCopy =
+        (document.activeElement as HTMLElement | null)?.hasAttribute(
+          CLIPBOARD_HELPER_ATTR
+        ) ?? false
+      return helperFocusedAtCopy
+    })
+
+    const result = await copyToClipboard('marker text')
+    expect(result).toBe(true)
+    // 复制期间辅助节点必须保持焦点，否则 execCommand 拿不到选区
+    expect(helperFocusedAtCopy).toBe(true)
+    // 辅助节点移除后焦点回到触发按钮，避免停留在 body
+    expect(document.activeElement).toBe(trigger)
+    expect(document.querySelectorAll(`[${CLIPBOARD_HELPER_ATTR}]`)).toHaveLength(0)
+
+    trigger.remove()
   })
 })

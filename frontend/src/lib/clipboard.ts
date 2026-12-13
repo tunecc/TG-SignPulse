@@ -1,4 +1,11 @@
 /**
+ * 降级复制辅助节点标记：Modal 的焦点逃逸保护需放行该节点。
+ * 否则隐藏 textarea 的 focus() 会被立刻拉回弹窗，execCommand("copy") 因失去选区而失败。
+ */
+export const CLIPBOARD_HELPER_ATTR = "data-sp-clipboard-helper"
+export const CLIPBOARD_HELPER_SELECTOR = `[${CLIPBOARD_HELPER_ATTR}]`
+
+/**
  * 安全剪贴板复制封装：
  * 优先调用 navigator.clipboard.writeText，在非 HTTPS 或不支持的环境降级为 textarea + execCommand。
  */
@@ -29,10 +36,16 @@ export async function copyToClipboard(text: string): Promise<boolean> {
 function execCommandCopy(content: string, readonly: boolean): boolean {
   if (typeof document === "undefined") return false
 
+  // 记录触发元素：复制结束后把焦点还回去，避免焦点停留在 body 上破坏弹窗 Tab 导航
+  const previousFocus =
+    typeof HTMLElement !== "undefined" && document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null
   let textarea: HTMLTextAreaElement | null = null
   try {
     textarea = document.createElement("textarea")
     textarea.value = content
+    textarea.setAttribute(CLIPBOARD_HELPER_ATTR, "")
     if (readonly) textarea.setAttribute("readonly", "")
     textarea.style.position = "fixed"
     textarea.style.left = "-9999px"
@@ -47,5 +60,12 @@ function execCommandCopy(content: string, readonly: boolean): boolean {
     return false
   } finally {
     textarea?.remove()
+    if (previousFocus?.isConnected) {
+      try {
+        previousFocus.focus({ preventScroll: true })
+      } catch {
+        /* 触发元素可能已随弹窗卸载 */
+      }
+    }
   }
 }

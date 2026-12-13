@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
 import pytest
@@ -32,7 +33,7 @@ from backend.services.sign_task_run_status import (
     PHASE_RUNNING,
     PHASE_WAITING_LOCK,
 )
-from backend.services.sign_task_runner import execute_sign_task
+from backend.services.sign_task_runner import _runner_parse_reply, execute_sign_task
 from tg_signer.core import client as client_mod
 
 
@@ -710,6 +711,64 @@ class TestStrongFailureFlip:
         assert result["success"] is False
         assert "机器人回复疑似失败" in result.get("error", "")
         assert "签到失败：用户未实名认证" in result.get("error", "")
+
+    @pytest.mark.asyncio
+    async def test_failed_task_does_not_mislabel_terminal_error_as_reply(self):
+        """已失败任务不得把终止错误文本当成机器人回复翻转或覆盖原因"""
+        error_text = (
+            "External operation 'run:chat:1:step_1:1' result is uncertain after "
+            'attempt: Failed to invoke "messages.SendMessage" after 10 retries'
+        )
+        signer = SimpleNamespace(
+            context=SimpleNamespace(
+                last_received_text=error_text,
+                target_messages=[],
+            )
+        )
+        svc = FakeSvc(task_cfg={"name": "t"})
+        svc.strong_failure = True
+        state: Dict[str, Any] = {
+            "svc": svc,
+            "task_key": "acc::t",
+            "signer": signer,
+            "success": False,
+            "error_msg": f"任务执行出错: {error_text}",
+            "final_logs": [],
+        }
+
+        await _runner_parse_reply(state)
+
+        assert state["success"] is False
+        assert state["error_msg"] == f"任务执行出错: {error_text}"
+        assert state.get("last_reply") == error_text
+        assert all(
+            "机器人回复疑似失败" not in line
+            for line in svc._active_logs.get("acc::t", [])
+        )
+
+    @pytest.mark.asyncio
+    async def test_success_task_reply_failure_still_flips(self):
+        """成功任务命中机器人失败回复时保留原有翻转语义"""
+        signer = SimpleNamespace(
+            context=SimpleNamespace(
+                last_received_text="签到失败，请稍后再试",
+                target_messages=[],
+            )
+        )
+        svc = FakeSvc(task_cfg={"name": "t"})
+        svc.strong_failure = True
+        state: Dict[str, Any] = {
+            "svc": svc,
+            "task_key": "acc::t",
+            "signer": signer,
+            "success": True,
+            "final_logs": [],
+        }
+
+        await _runner_parse_reply(state)
+
+        assert state["success"] is False
+        assert "机器人回复疑似失败" in state["error_msg"]
 
 
 class TestFetchLastTargetTimeout:

@@ -26,6 +26,7 @@ import { onMounted, onUnmounted, watch, nextTick, ref } from 'vue'
 import { useI18n } from '../composables/useI18n'
 import { useEscClose } from '../composables/useEscClose'
 import { lockBodyScroll, unlockBodyScroll } from '../lib/body-scroll-lock'
+import { CLIPBOARD_HELPER_SELECTOR } from '../lib/clipboard'
 
 const props = withDefaults(
   defineProps<{
@@ -123,7 +124,14 @@ const onFocusIn = (e: FocusEvent) => {
   const target = e.target as HTMLElement | null
   if (!target || panelRef.value.contains(target)) return
   // 嵌套对话框与 Teleport 弹层（如 CustomSelect / MultiSelect 下拉菜单）：内层焦点属于合法目标，放行
-  if (target.closest('[role="dialog"], [role="listbox"], .ui-dropdown')) return
+  // 剪贴板降级复制辅助节点同样放行：focus() 被拉回会导致 execCommand 复制失败
+  if (
+    target.closest(
+      `[role="dialog"], [role="listbox"], .ui-dropdown, ${CLIPBOARD_HELPER_SELECTOR}`,
+    )
+  ) {
+    return
+  }
   const focusable = getFocusable()
   const targetToFocus = getPrimaryField() ?? focusable[0] ?? panelRef.value
   targetToFocus?.focus({ preventScroll: true })

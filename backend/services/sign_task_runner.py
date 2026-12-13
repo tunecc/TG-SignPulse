@@ -665,7 +665,9 @@ async def _runner_parse_reply(state: TaskExecutionContext | Dict[str, Any]) -> N
                 if last_reply:
                     break
 
-    if last_reply:
+    # 强失败翻转只对当前仍成功的任务生效：任务已失败时，last_reply 可能是
+    # 终止错误文本（如 Failed to invoke ...），不能反过来覆盖原始失败原因。
+    if last_reply and state.get("success"):
         reply_lower = last_reply.lower()
         failure_keywords = (
             "失败",
