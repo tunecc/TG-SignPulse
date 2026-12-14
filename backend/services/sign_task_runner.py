@@ -31,6 +31,7 @@ from backend.services.sign_task_run_status import (
 )
 from backend.utils.task_logs import extract_last_target_message
 from tg_signer.core import get_client_refcount
+from tg_signer.core.client import invalidate_cached_client
 from tg_signer.core.timeout_defaults import (
     DEFAULT_ACTION_TIMEOUT_SECONDS,
     DEFAULT_TASK_EXECUTION_TIMEOUT_SECONDS,
@@ -66,6 +67,16 @@ SQLITE_LOCK_MAX_RETRIES = 5
 # （刻意区别于瞬态网络错误的指数退避 compute_backoff）
 SQLITE_LOCK_BACKOFF_BASE_SECONDS = 3
 SQLITE_LOCK_BACKOFF_STEP_SECONDS = 3
+# 收尾阶段连接清理的等待上限（秒）：解除 Gateway 借用与停止客户端各占一半，
+# 合计 15 秒。网络故障时 stop() 可能长时间不返回，若无上限运行会一直停在“收尾中”。
+FINALIZE_RELEASE_TIMEOUT_SECONDS = 7.5
+FINALIZE_STOP_TIMEOUT_SECONDS = 7.5
+
+# 收尾阶段连接清理超时时的任务日志文案
+TEARDOWN_TIMEOUT_LOG = (
+    "断开连接超时：Telegram 连接未能在限定时间内关闭，已停止等待并完成收尾；"
+    "下次运行将重新建立连接"
+)
 
 if TYPE_CHECKING:
     from backend.services.sign_tasks import SignTaskService
@@ -1203,6 +1214,66 @@ async def _runner_record_artifact(state: TaskExecutionContext | Dict[str, Any]) 
     _set_ctx(state, "artifact_id", artifact_id)
 
 
+async def _await_bounded(coro, timeout: float) -> bool:
+    """限时等待协程；超时返回 False，其他异常原样抛出。
+
+    当前任务自身被取消时 CancelledError 照常传播，不在此吞掉。
+    """
+    try:
+        await asyncio.wait_for(coro, timeout=timeout)
+    except asyncio.TimeoutError:
+        return False
+    return True
+
+
+async def _runner_teardown_client(
+    state: TaskExecutionContext | Dict[str, Any], app: Any, app_key: str
+) -> None:
+    """收尾时解除 Gateway 借用并停止无人引用的客户端，每一步都限时等待。
+
+    账号网络不通时，停止客户端要等待 ping 任务、消息处理协程与连接关闭，可能
+    长时间不返回。超时后不再等待：记录日志并让该客户端缓存失效，保证运行能落到
+    终态，且后续运行不会复用这个未正常关闭的连接。
+    """
+    svc: SignTaskService = state["svc"]
+    task_key = state["task_key"]
+    released = True
+    with contextlib.suppress(Exception):
+        from tg_signer.core.gateway.runtime import release_gateway_client
+
+        released = await _await_bounded(
+            release_gateway_client(app), FINALIZE_RELEASE_TIMEOUT_SECONDS
+        )
+
+    stopped = False
+    stop_failed = False
+    try:
+        stopped = await _await_bounded(app.stop(), FINALIZE_STOP_TIMEOUT_SECONDS)
+    except Exception:
+        # stop() 自身抛错（如客户端已终止）沿用修复前的静默忽略，
+        # 只有“等待超时”才按未正常关闭处理。
+        stop_failed = True
+
+    if stopped or stop_failed:
+        return
+    svc._append_active_log(
+        task_key,
+        TEARDOWN_TIMEOUT_LOG
+        if released
+        else f"{TEARDOWN_TIMEOUT_LOG}（解除网关借用同样超时）",
+    )
+    _service_logger.warning(
+        "收尾阶段连接清理超时（released=%s），已停止等待: %s/%s",
+        released,
+        state.get("account_name"),
+        state.get("task_name"),
+    )
+    try:
+        invalidate_cached_client(app_key)
+    except Exception:
+        _service_logger.exception("连接清理超时后移除客户端缓存失败: %s", app_key)
+
+
 async def _runner_finalize(state: TaskExecutionContext | Dict[str, Any]) -> None:
     """统一收尾：更新时间、解析回复、补抓消息、持久化、通知、清理。"""
     svc: SignTaskService = state["svc"]
@@ -1234,7 +1305,8 @@ async def _runner_finalize(state: TaskExecutionContext | Dict[str, Any]) -> None
             state["task_name"],
             run_id=state.get("run_id"),
             phase=PHASE_FINALIZING,
-            phase_detail="写入执行历史",
+            # 取消的运行不写历史也不发通知，收尾只做断开连接与清理
+            phase_detail="正在取消并清理" if state.get("cancelled") else "写入执行历史",
         )
     if isinstance(state, TaskExecutionContext):
         # 兼容启动阶段即失败/取消的早退路径：保证终态可达（详见 start_finalizing）
@@ -1402,14 +1474,8 @@ async def _runner_finalize(state: TaskExecutionContext | Dict[str, Any]) -> None
                 if get_client_refcount(app_key) <= 0:
                     # 真正断开前解除 Gateway 借用绑定；若连接仍被监听等其它
                     # 协程引用（refcount>0），保留绑定避免影响共享会话。
-                    with contextlib.suppress(Exception):
-                        from tg_signer.core.gateway.runtime import (
-                            release_gateway_client,
-                        )
-
-                        await release_gateway_client(app)
-                    with contextlib.suppress(Exception):
-                        await app.stop()
+                    # 两步都限时等待，避免网络故障时收尾无限期挂起。
+                    await _runner_teardown_client(state, app, app_key)
 
         if isinstance(state, TaskExecutionContext):
             state.finish(cancelled=state.cancelled, success=state.success)
