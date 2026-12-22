@@ -23,3 +23,29 @@ describe('OpenAPI 契约类型守卫', () => {
     expect(Array.isArray(schemaKeys)).toBe(true)
   })
 })
+
+describe('单步调试 OpenAPI 契约', () => {
+  it('执行请求携带版本和副作用确认，响应提供下一步边界', () => {
+    type Step = OpenApiPaths['/api/debug-sessions/{session_id}/step']['post']
+    const payload: Step['requestBody']['content']['application/json'] = {
+      version: 1,
+      confirm_side_effects: true,
+    }
+    const effects: OpenApiSchemas['DebugNextStep']['side_effects'] = ['click_button']
+    const status: Step['responses'][200]['content']['application/json']['status'] = 'paused'
+    expect(payload.version).toBe(1)
+    expect(effects).toEqual(['click_button'])
+    expect(status).toBe('paused')
+  })
+
+  it('按钮回复返回选取时的修订与从零开始的实际位置', () => {
+    const reply: OpenApiSchemas['DebugMessage'] = {
+      message_id: 10,
+      text: '请选择',
+      revision: 'a'.repeat(64),
+      buttons: [{ text: '签到', index: 0 } satisfies OpenApiSchemas['DebugButton']],
+    }
+    expect(reply.revision).toHaveLength(64)
+    expect(reply.buttons?.[0].index).toBe(0)
+  })
+})

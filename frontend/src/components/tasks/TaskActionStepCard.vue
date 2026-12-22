@@ -15,22 +15,30 @@ import CustomSelect from '../CustomSelect.vue'
 import DurationIntervalInput from '../DurationIntervalInput.vue'
 import TaskActionPluginConfig from './TaskActionPluginConfig.vue'
 import TaskActionReplyRules from './TaskActionReplyRules.vue'
-import type { TaskActionItem } from '../../lib/types'
+import TaskJoinChatConfig from './TaskJoinChatConfig.vue'
+import type { TaskActionItem, TaskActionType } from '../../lib/types'
+import { activeJoinReply } from '../../lib/task-join-chat-flow'
 import type { PluginInfo } from '../../lib/api'
 import { useI18n } from '../../composables/useI18n'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   action: TaskActionItem
   index: number
   total: number
   allowCustomPlugin: boolean
+  allowJoinChat?: boolean
+  debugMode?: boolean
+  firstMovableIndex?: number
   availablePlugins: PluginInfo[]
   pluginInfo: PluginInfo | null
   isDragged: boolean
   isDragOver: boolean
   /** 延迟动作是否必须填写有效值（群发页使用）。 */
   delayRequired?: boolean
-}>()
+}>(), {
+  allowJoinChat: true,
+  firstMovableIndex: 0,
+})
 
 const emit = defineEmits<{
   (e: 'move', idx: number, delta: number): void
@@ -51,7 +59,8 @@ const actionTypeOptions = computed(() => [
   { label: t('taskForm.sendText'), value: 'send_text' },
   { label: t('taskForm.clickButton'), value: 'click_text_button' },
   { label: t('taskForm.sendDice'), value: 'send_dice' },
-  { label: t('taskForm.botCmd'), value: 'bot_cmd' },
+  { label: t('taskForm.joinChat'), value: 'join_chat', disabled: props.allowJoinChat === false },
+  { label: t('taskForm.botCmd'), value: 'bot_cmd', disabled: props.debugMode },
   { label: t('taskForm.delay'), value: 'delay' },
   { label: t('taskForm.aiVision'), value: '_ai_vision', disabled: true },
   { label: t('taskForm.visionSend'), value: 'vision_send', indent: true },
@@ -61,6 +70,20 @@ const actionTypeOptions = computed(() => [
   { label: t('taskForm.calcClick'), value: 'calc_click', indent: true },
   { label: t('taskForm.customPlugin'), value: 'custom_plugin', disabled: props.allowCustomPlugin === false },
 ])
+
+function selectActionType(value: string | number) {
+  const nextType = value as TaskActionType
+  if (nextType === props.action.type) return
+  if (props.action.type === 'click_text_button') {
+    delete props.action.matchMode
+    delete props.action.buttonIndex
+    delete props.action.debugButtonSource
+  }
+  if (nextType === 'join_chat' || props.action.type === 'join_chat') {
+    props.action.value = ''
+  }
+  props.action.type = nextType
+}
 
 // 预设骰子/游戏表情
 const DICE_PRESETS = [
@@ -126,7 +149,7 @@ const MACRO_PRESETS = [
 ]
 
 const insertMacro = (macro: string) => {
-  if (props.action.type === 'send_text' || props.action.type === 'click_text_button') {
+  if (['send_text', 'click_text_button', 'join_chat'].includes(props.action.type)) {
     props.action.value = (props.action.value || '') + macro
   } else if (['vision_send', 'vision_click', 'calc_send', 'calc_click'].includes(props.action.type)) {
     props.action.aiPrompt = (props.action.aiPrompt || '') + macro
@@ -153,9 +176,13 @@ const hasActiveAdvancedOptions = computed(() =>
     @dragleave="emit('dragleave')"
     @drop="emit('drop', index)"
   >
-    <div class="flex items-start gap-2 p-2 sm:p-3">
+    <div
+      class="flex items-start gap-2 p-2 sm:p-3"
+      :class="{ 'flex-wrap': action.type === 'join_chat' || debugMode }"
+    >
       <!-- 拖拽把手 -->
       <div
+        v-if="!debugMode"
         class="shrink-0 pt-2 cursor-grab active:cursor-grabbing text-[var(--sp-text-muted)] hover:text-[var(--sp-accent)] transition-colors"
         draggable="true"
         title="拖拽以重新排序"
@@ -167,14 +194,18 @@ const hasActiveAdvancedOptions = computed(() =>
       <!-- 动作类型下拉 -->
       <div class="shrink-0 w-[120px] sm:w-[140px] pt-0.5">
         <CustomSelect
-          v-model="action.type"
+          :model-value="action.type"
           :options="actionTypeOptions"
           className="w-full"
+          @update:model-value="selectActionType"
         />
       </div>
 
       <!-- 动作具体输入/配置区 -->
-      <div class="flex-1 min-w-0">
+      <div
+        class="flex-1 min-w-0"
+        :class="{ 'order-last basis-full': action.type === 'join_chat', 'order-last basis-full sm:order-none sm:basis-auto': debugMode && action.type !== 'join_chat' }"
+      >
         <!-- 1. 发送文本 -->
         <input
           v-if="action.type === 'send_text'"
@@ -189,12 +220,19 @@ const hasActiveAdvancedOptions = computed(() =>
           <input
             v-model="action.value"
             :aria-label="t('taskForm.buttonText')"
+            :readonly="!!action.debugButtonSource"
             :placeholder="t('taskForm.buttonPlaceholder')"
             class="ui-input !h-9 !text-xs !px-2 w-full"
           />
           <div class="text-[11px] text-[var(--sp-text-muted)] flex items-center gap-1 px-0.5">
             <span class="text-[var(--sp-info)] shrink-0">💡</span>
-            <span>{{ t('taskForm.buttonHint') }}</span>
+            <span v-if="action.debugButtonSource">
+              {{ t('taskDebug.boundButtonHint', { position: action.debugButtonSource.buttonIndex + 1 }) }}
+            </span>
+            <span v-else-if="action.buttonIndex != null">
+              {{ t('taskDebug.savedButtonHint', { position: action.buttonIndex + 1 }) }}
+            </span>
+            <span v-else>{{ t(action.matchMode === 'exact' ? 'taskDebug.exactButtonHint' : 'taskForm.buttonHint') }}</span>
           </div>
         </div>
 
@@ -213,7 +251,7 @@ const hasActiveAdvancedOptions = computed(() =>
               v-model="action.value"
               :aria-label="t('taskForm.inputDice')"
               :placeholder="t('taskForm.dicePlaceholder')"
-              class="ui-input !h-9 !text-xs !px-2 flex-1"
+              class="ui-input !h-9 !text-xs !px-2 min-w-0 flex-1"
             />
           </div>
           <div class="text-[11px] text-[var(--sp-text-muted)] flex items-center gap-1 px-0.5">
@@ -222,9 +260,19 @@ const hasActiveAdvancedOptions = computed(() =>
           </div>
         </div>
 
-        <!-- 4. 延迟 -->
+        <TaskJoinChatConfig v-else-if="action.type === 'join_chat'" :action="action" :allow-automatic="allowJoinChat && !debugMode" />
+
+        <!-- 4. 延迟：正式表单用结构化区间输入；调试面板保留原始字符串，兼容 1-3 / 2e0-4e0 等写法 -->
         <div v-else-if="action.type === 'delay'" class="space-y-1.5">
+          <input
+            v-if="debugMode"
+            v-model="action.value"
+            :aria-label="t('taskForm.inputDelay')"
+            :placeholder="t('taskDebug.delayRange')"
+            class="ui-input !h-9 !text-xs !px-2 w-full"
+          />
           <DurationIntervalInput
+            v-else
             v-model="action.value"
             :id-prefix="`action-delay-${action.id}`"
             :required="delayRequired"
@@ -232,7 +280,7 @@ const hasActiveAdvancedOptions = computed(() =>
           />
           <div class="text-[10px] text-[var(--sp-text-muted)] flex items-start gap-1 px-0.5 leading-relaxed">
             <span class="text-[var(--sp-info)] shrink-0">💡</span>
-            <span>{{ t('taskForm.delayHint') }}</span>
+            <span>{{ t(debugMode ? 'taskDebug.delayRange' : 'taskForm.delayHint') }}</span>
           </div>
         </div>
 
@@ -285,7 +333,7 @@ const hasActiveAdvancedOptions = computed(() =>
       </div>
 
       <!-- 操作按钮：高级设置/上移/下移/删除 -->
-      <div class="flex items-center gap-0.5 shrink-0 pt-0.5">
+      <div class="flex items-center gap-0.5 shrink-0 pt-0.5" :class="{ 'ml-auto': action.type === 'join_chat' }">
         <button
           v-if="action.type !== 'delay'"
           type="button"
@@ -301,7 +349,7 @@ const hasActiveAdvancedOptions = computed(() =>
           class="p-1.5 text-[var(--sp-text-muted)] hover:text-[var(--sp-text)] hover:bg-[var(--sp-surface-muted)] rounded-sm transition-colors disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
           :aria-label="t('taskForm.moveUp')"
           :title="t('taskForm.moveUp')"
-          :disabled="index === 0"
+          :disabled="index <= firstMovableIndex"
           @click="emit('move', index, -1)"
         >
           <ArrowUp class="w-3.5 h-3.5" />
@@ -333,7 +381,7 @@ const hasActiveAdvancedOptions = computed(() =>
       v-if="expandedAdvanced && action.type !== 'delay'"
       class="border-t border-[var(--sp-border)] p-2.5 sm:px-3 sm:py-2.5 bg-[var(--sp-surface)] flex flex-col gap-2 text-xs"
     >
-      <div v-if="action.type === 'click_text_button'" class="flex flex-col gap-2">
+      <div v-if="action.type === 'click_text_button' && !action.debugButtonSource" class="flex flex-col gap-2">
         <label class="flex items-center gap-2 cursor-pointer">
           <input
             type="checkbox"
@@ -434,7 +482,7 @@ const hasActiveAdvancedOptions = computed(() =>
       <TaskActionReplyRules :action="action" />
 
       <!-- 宏变量快速填入 -->
-      <div class="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[var(--sp-border)]">
+      <div v-if="!activeJoinReply(action) && !action.debugButtonSource" class="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[var(--sp-border)]">
         <span class="text-[11px] text-[var(--sp-text-muted)] flex items-center gap-1">
           <Sparkles class="w-3 h-3 text-[var(--sp-warning)]" />
           {{ t('taskForm.macroHelper') }}:

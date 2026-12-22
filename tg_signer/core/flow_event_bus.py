@@ -13,6 +13,31 @@ from weakref import WeakKeyDictionary
 logger = logging.getLogger("tg_signer.flow_event_bus")
 
 
+def snapshot_inline_buttons(message: Any) -> tuple:
+    keyboard = getattr(getattr(message, "reply_markup", None), "inline_keyboard", None)
+    return tuple(
+        tuple(
+            (
+                str(getattr(button, "text", None) or ""),
+                str(getattr(button, "callback_data", None) or ""),
+                str(getattr(button, "url", None) or ""),
+                str(getattr(button, "web_app", None) or ""),
+            )
+            for button in row
+        )
+        for row in keyboard or ()
+    )
+
+
+def snapshot_text_links(message: Any) -> tuple[str, ...]:
+    return tuple(
+        url
+        for attr in ("entities", "caption_entities")
+        for entity in getattr(message, attr, None) or ()
+        if isinstance(url := getattr(entity, "url", None), str) and url
+    )
+
+
 @dataclass(frozen=True)
 class EventDeliveryStats:
     dropped_events: int = 0
@@ -34,6 +59,7 @@ class TelegramMessageEvent:
     is_outgoing: bool = False
     button_snapshot: tuple[Any, ...] = ()
     message_revision: str = ""
+    text_links: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         """Identify each visible revision, including edits to an inline keyboard."""
@@ -46,6 +72,7 @@ class TelegramMessageEvent:
                 "event_type": self.event_type,
                 "text": self.text,
                 "buttons": self.button_snapshot,
+                **({"text_links": self.text_links} if self.text_links else {}),
             },
             ensure_ascii=False,
             sort_keys=True,
@@ -159,7 +186,8 @@ class TelegramEventBus:
                 if not _matches_type(ev.event_type):
                     continue
                 matches_watermark = False
-                if min_message_id is not None:
+                is_edit = getattr(ev, "event_type", "").upper() == "EDITED_MESSAGE"
+                if min_message_id is not None and not is_edit:
                     matches_watermark = ev.message_id > min_message_id
                     if (
                         matches_watermark
@@ -168,6 +196,14 @@ class TelegramEventBus:
                         and ev.occurred_at < (since_timestamp - 0.2)
                     ):
                         matches_watermark = False
+                elif min_message_id is not None and is_edit:
+                    # 编辑事件可能作用于早于本次发送的消息（如机器人复用旧消息卡片），
+                    # 有动作时间边界时按编辑发生时间判断，避免按 message_id 误杀真实回复；
+                    # 无时间边界时仍沿用 message_id 水位。
+                    if since_timestamp is not None:
+                        matches_watermark = ev.occurred_at >= (since_timestamp - 0.2)
+                    else:
+                        matches_watermark = ev.message_id > min_message_id
                 elif since_timestamp is not None:
                     matches_watermark = ev.occurred_at >= since_timestamp
                 else:

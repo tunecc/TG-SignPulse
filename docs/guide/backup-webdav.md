@@ -142,12 +142,20 @@ https://nas.your-domain.com:5006/
    ```
 6. **验证状态**：打开面板检查账号列表与任务列表。如个别账号会话失效，按提示重新登录。
 
+### 版本升级与回滚说明
+
+- **隔离演练**：测试者应使用隔离数据库与隔离的应用数据目录，不要直接在生产卷上试升级；测试时不要配置真实 Telegram 账号/凭据，也不要执行真实调度或 Telegram 动作。
+- **保留与旧版本匹配的备份**。升级到当前 `dev`（schema v6）前，保存升级前的完整数据目录和数据库备份（含 `db.sqlite` 与存在的 WAL 文件），并保存原 `APP_SECRET_KEY` 或 `.app_secret_key`。回滚到 v2.11.0 时恢复 v3 备份，回滚到支持 v5 的旧程序时恢复 v5 备份，再用固定标签或 digest 的镜像启动。备份之后的变更会丢失，包括新注册的 Passkey。
+- **外部 PostgreSQL**：只拷贝应用卷/数据目录**不会**备份或回滚外部数据库；升级前需单独 `pg_dump` 或快照，回滚时与 `/data` 一起恢复到升级前状态。
+- **恢复数据库和设置**。支持 v3、v5 的旧程序均会拒绝 v6 库。修改 `schema_version` 账本会留下 v6 新增的 `passkey_credentials` 等结构与数据。回到 v2.11.0 时，还需恢复该版本能读取的全局设置和 TOTP 密钥。
+- 完整步骤、版本对照与核验记录见 [升级与回滚（数据库 v3 → v6）](/reference/upgrade-rollback)。
+
 ### PostgreSQL 部署说明
 
 若配置了 `APP_DATABASE_URL` 使用外部 PostgreSQL 数据库：
 
-- 备份包内的 `db.sqlite` 不包含 PostgreSQL 中的业务表数据；
-- 数据库请通过 `pg_dump` 或云厂商快照独立备份恢复；
+- 备份包内的 `db.sqlite` 不包含 PostgreSQL 中的业务表数据；应用卷/数据目录拷贝也不包含外部数据库；
+- 数据库请通过 `pg_dump` 或云厂商快照独立备份恢复，回滚到 v2.11.0 时须与升级前应用数据一起恢复到 v3 状态；
 - `sessions/` 登录会话与 `.signer` 任务配置仍须从完整备份包中恢复。
 
 ---
@@ -174,6 +182,7 @@ https://nas.your-domain.com:5006/
 
 ## 相关文档
 
+- [升级与回滚（数据库 v3 → v6）](/reference/upgrade-rollback) — 版本迁移、pre-dev 备份与回滚步骤
 - [运维手册](/reference/ops) — API 规格、自动化脚本备份与运维场景
 - [配置参考](/reference/configuration) — 环境变量与全局配置项全集
 - [Docker 部署](/deploy/docker) — 数据卷挂载与升级维护

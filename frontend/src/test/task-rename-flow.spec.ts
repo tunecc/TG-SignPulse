@@ -11,7 +11,7 @@ const api = vi.hoisted(() => ({
 vi.mock('../lib/api', () => api)
 vi.mock('../lib/api/core', () => ({ getAuthToken: () => 'token' }))
 vi.mock('../composables/useI18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
-vi.mock('../composables/useToast', () => ({ useToast: () => ({ error: vi.fn(), show: vi.fn() }) }))
+vi.mock('../composables/useToast', () => ({ useToast: () => ({ error: vi.fn(), show: vi.fn(), success: vi.fn() }) }))
 
 const original = {
   name: 'daily',

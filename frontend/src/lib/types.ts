@@ -114,19 +114,44 @@ export type TaskActionType =
   | 'vision_send'
   | 'calc_click'
   | 'bot_cmd'
+  | 'join_chat'
   | 'delay'
   | 'custom_plugin';
+
+export type JoinReplySource = 'linksAndButtons' | 'visibleLinks' | 'firstButton'
+
+export interface JoinReplyDraft {
+  enabled: boolean;
+  command: string;
+  senderId: string;
+  source: JoinReplySource;
+}
+
+export interface DebugButtonSource {
+  messageId: number
+  messageRevision: string
+  buttonIndex: number
+}
 
 export interface TaskActionItem {
   id: number;
   type: TaskActionType;
   value: string;
   aiPrompt: string;
+  /** 该范围延时来自独立流程节点。 */
+  standaloneDelay?: boolean;
   commandPrefix?: string;
+  dailyLimit?: number;
+  minIntervalSeconds?: number;
+  joinReply?: JoinReplyDraft;
   plugin_name?: string;
   params?: Record<string, unknown>;
   mode?: 'reactive' | 'active';
   timeout?: number;
+  matchMode?: 'exact';
+  buttonIndex?: number;
+  timeoutExact?: boolean;
+  debugButtonSource?: DebugButtonSource;
   continue_on_error?: boolean;
   skip_if_matched?: string;
   stop_flow_on_terminal?: boolean;
@@ -147,12 +172,17 @@ export interface RawTaskAction {
   action: number;
   text?: string;
   dice?: string;
-  delay?: number;
+  delay?: number | string;
   ai_prompt?: string;
   bot_username?: string;
   command_prefix?: string;
+  chat?: string | number;
+  daily_limit?: number;
+  min_interval_seconds?: number;
   keywords?: string[];
   match_mode?: string;
+  button_index?: number;
+  timeout_exact?: boolean;
   push_channel?: string;
   ignore_self?: boolean;
   active_time_start?: string;
@@ -191,8 +221,13 @@ export interface BuiltAction {
   ai_prompt?: string;
   bot_username?: string;
   command_prefix?: string;
+  chat?: string | number;
+  daily_limit?: number;
+  min_interval_seconds?: number;
   keywords?: string[];
   match_mode?: string;
+  button_index?: number;
+  timeout_exact?: boolean;
   push_channel?: string;
   ignore_self?: boolean;
   active_time_start?: string;

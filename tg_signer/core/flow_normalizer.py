@@ -7,6 +7,7 @@ from tg_signer.config import (
     ChooseOptionByImageAction,
     ClickButtonByCalculationProblemAction,
     ClickKeyboardByTextAction,
+    JoinChatAction,
     KeywordNotifyAction,
     PluginAction,
     ReplyByCalculationProblemAction,
@@ -41,6 +42,7 @@ from tg_signer.core.timeout_defaults import (
     DEFAULT_ACTION_TIMEOUT_SECONDS,
     is_legacy_action_timeout,
 )
+from tg_signer.flow_delay import MAX_DEBUG_DELAY_SECONDS, delay_seconds_bounds
 from tg_signer.reply_settings import upgrade_reply_patterns
 
 
@@ -352,6 +354,7 @@ class GraphNormalizer:
                     action_node_id=node_id,
                     next_node_id=next_action_id,
                     on_failure_node_id=TERMINAL_FAIL_ID,
+                    terminal_policy=term_policy,
                     semantic_result=sem_res,
                     metadata={
                         "chat_id": chat.chat_id,
@@ -518,8 +521,10 @@ class GraphNormalizer:
             "SIGN_TASK_ACTION_TIMEOUT", DEFAULT_ACTION_TIMEOUT_SECONDS, 5.0
         )
         for node in graph.nodes.values():
-            if isinstance(node, ActionNode) and is_legacy_action_timeout(
-                node.timeout_seconds
+            if (
+                isinstance(node, ActionNode)
+                and not node.metadata.get("timeout_exact")
+                and is_legacy_action_timeout(node.timeout_seconds)
             ):
                 node.timeout_seconds = default_timeout
             elif isinstance(node, SubflowNode) and node.subflow_graph is not None:
@@ -532,6 +537,14 @@ class GraphNormalizer:
     def _resolve_flow_step_timeout(step: Any) -> float:
         from tg_signer.config import FlowNodeType
         from tg_signer.utils import read_positive_float_env
+
+        if (
+            getattr(step, "node_type", None) == FlowNodeType.ACTION
+            and step.timeout_exact
+            and GraphNormalizer._explicit_setting(step, "timeout_seconds") is not None
+            and step.timeout_seconds > 0
+        ):
+            return float(step.timeout_seconds)
 
         timeout_val = (
             GraphNormalizer._explicit_setting(step, "timeout_seconds")
@@ -640,6 +653,8 @@ class GraphNormalizer:
 
         ntype = step.node_type
         if ntype == FlowNodeType.ACTION:
+            if step.timeout_exact:
+                common_kwargs["metadata"]["timeout_exact"] = True
             raw_act = None
             try:
                 raw_act = action_from_step(step)
@@ -723,8 +738,17 @@ class GraphNormalizer:
             )
 
         elif ntype == FlowNodeType.DELAY:
+            if cls._explicit_setting(step, "timeout_seconds") is None and (
+                isinstance(step.delay_seconds, str)
+                or 0 <= step.delay_seconds <= MAX_DEBUG_DELAY_SECONDS
+            ):
+                # 为区间上界或调试支持的固定延时留出执行预算。
+                common_kwargs["timeout_seconds"] = max(
+                    common_kwargs["timeout_seconds"],
+                    delay_seconds_bounds(step.delay_seconds)[-1] + 1,
+                )
             return DelayNode(
-                seconds=float(getattr(step, "delay_seconds", 1.0) or 1.0),
+                seconds=step.delay_seconds,
                 **common_kwargs,
             )
 
@@ -801,6 +825,10 @@ class GraphNormalizer:
         elif isinstance(act, ClickKeyboardByTextAction):
             action_type = "CLICK_KEYBOARD_BY_TEXT"
             params["text"] = act.text
+            if act.match_mode is not None:
+                params["match_mode"] = act.match_mode
+            if act.button_index is not None:
+                params["button_index"] = act.button_index
         elif isinstance(act, ChooseOptionByImageAction):
             action_type = "CHOOSE_OPTION_BY_IMAGE"
             params["ai_prompt"] = act.ai_prompt
@@ -813,6 +841,13 @@ class GraphNormalizer:
         elif isinstance(act, ReplyByImageRecognitionAction):
             action_type = "REPLY_BY_IMAGE_RECOGNITION"
             params["ai_prompt"] = act.ai_prompt
+        elif isinstance(act, JoinChatAction):
+            action_type = "JOIN_CHAT"
+            params["chat"] = act.chat
+            if act.daily_limit is not None:
+                params["daily_limit"] = act.daily_limit
+            if act.min_interval_seconds is not None:
+                params["min_interval_seconds"] = act.min_interval_seconds
         elif isinstance(act, KeywordNotifyAction):
             action_type = "KEYWORD_NOTIFY"
             params["keywords"] = act.keywords
@@ -916,6 +951,11 @@ class GraphNormalizer:
                     raise GraphValidationError(
                         f"步骤 {node_id} 的 on_failure_node_id '{node.on_failure_node_id}' 指向不存在的节点"
                     )
+            if node.on_skip_node_id and node.on_skip_node_id not in sentinels:
+                if node.on_skip_node_id not in graph.nodes:
+                    raise GraphValidationError(
+                        f"步骤 {node_id} 的 on_skip_node_id '{node.on_skip_node_id}' 指向不存在的节点"
+                    )
             if (
                 node.terminal_branch_target
                 and node.terminal_branch_target not in sentinels
@@ -983,6 +1023,8 @@ class GraphNormalizer:
                 neighbors.append(cur_node.next_node_id)
             if cur_node.on_failure_node_id:
                 neighbors.append(cur_node.on_failure_node_id)
+            if cur_node.on_skip_node_id:
+                neighbors.append(cur_node.on_skip_node_id)
             if cur_node.terminal_branch_target:
                 neighbors.append(cur_node.terminal_branch_target)
             if isinstance(cur_node, ConditionNode):

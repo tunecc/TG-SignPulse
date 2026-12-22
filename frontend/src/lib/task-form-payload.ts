@@ -5,7 +5,8 @@
 import type { CreateSignTaskRequest, SignTask, SignTaskChat, UpdateSignTaskRequest } from './api'
 import type { BuiltAction, FlowChatConfig, FlowGraph, FlowStep, RawTaskAction, TaskActionItem } from './types'
 import { scheduleFields } from './task-schedule'
-import { buildActions, actionsToFlowSteps } from './task-form-utils'
+import { buildActions, actionsToFlowSteps, collectStandaloneDelays } from './task-form-utils'
+import { buildJoinChatFlowGraph } from './task-join-chat-flow'
 
 /** Only form-owned metadata is eligible for this patch. Flow and runtime defaults
  * must never leak into a metadata save. Compare against the initialized draft,
@@ -61,6 +62,7 @@ export type TargetChatDraftLike = FlowChatConfig & {
   messageThreadId: string
   senderFilter: string
   sourceAccount: string
+  resolvedTarget?: SignTaskChat['resolved_target']
 }
 
 export type TaskFormPayloadInput = {
@@ -178,8 +180,16 @@ export function buildTaskFormPayload(
   }
 
   const isAdvanced = input.flowMode === "advanced"
-  const hasWaitForReply = !isAdvanced && ca.some((a) => Boolean(a.wait_for_reply))
-  const defaultEngine = (isAdvanced || hasWaitForReply) ? "v4" : undefined
+  const joinGraph = !isAdvanced && input.scheduleMode === 'scheduled'
+    ? buildJoinChatFlowGraph(input.actions)
+    : undefined
+  const standaloneDelays = input.scheduleMode === 'scheduled' ? collectStandaloneDelays(input.actions) : undefined
+  const needsFlowSteps = !isAdvanced && !joinGraph && (
+    Boolean(standaloneDelays?.size) || ca.some(
+      (action) => action.wait_for_reply || (action.action !== 99 && action.timeout !== undefined),
+    )
+  )
+  const defaultEngine = (isAdvanced || needsFlowSteps) ? "v4" : undefined
   const effectiveEngine = input.executionEngine?.trim() || defaultEngine
 
   const seenChatTargets = new Set<string>()
@@ -204,7 +214,8 @@ export function buildTaskFormPayload(
         message_thread_id: c.messageThreadId ? Number(c.messageThreadId) : undefined,
         sender_filter: c.senderFilter ? c.senderFilter.trim() || undefined : undefined,
         source_account: c.sourceAccount || undefined,
-        execution_engine: input.executionEngine?.trim() || (isAdvanced || hasWaitForReply ? "v4" : undefined),
+        resolved_target: c.resolvedTarget ?? undefined,
+        execution_engine: input.executionEngine?.trim() || defaultEngine,
       }
 
       if (isAdvanced && (chatGraph || chatSteps)) {
@@ -216,8 +227,10 @@ export function buildTaskFormPayload(
             chatObj.initial_step_id = c.initial_step_id
           }
         }
-      } else if (hasWaitForReply) {
-        chatObj.steps = actionsToFlowSteps(ca)
+      } else if (joinGraph) {
+        chatObj.flow_graph = joinGraph
+      } else if (needsFlowSteps) {
+        chatObj.steps = actionsToFlowSteps(ca, standaloneDelays)
       } else {
         chatObj.actions = ca as RawTaskAction[]
       }
@@ -239,7 +252,7 @@ export function buildTaskFormPayload(
               : undefined,
             sender_filter: input.fallbackSenderFilter ? input.fallbackSenderFilter.trim() || undefined : undefined,
             source_account: input.fallbackSourceAccount || undefined,
-            execution_engine: input.executionEngine?.trim() || (isAdvanced || hasWaitForReply ? "v4" : undefined),
+            execution_engine: input.executionEngine?.trim() || defaultEngine,
           }
           if (isAdvanced && (chatGraph || chatSteps)) {
             if (chatGraph) {
@@ -247,8 +260,10 @@ export function buildTaskFormPayload(
             } else if (chatSteps) {
               chatObj.steps = chatSteps
             }
-          } else if (hasWaitForReply) {
-            chatObj.steps = actionsToFlowSteps(ca)
+          } else if (joinGraph) {
+            chatObj.flow_graph = joinGraph
+          } else if (needsFlowSteps) {
+            chatObj.steps = actionsToFlowSteps(ca, standaloneDelays)
           } else {
             chatObj.actions = ca as RawTaskAction[]
           }

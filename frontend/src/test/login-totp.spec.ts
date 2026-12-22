@@ -7,7 +7,12 @@ import { mockI18nPassthrough } from './composable-test-utils'
 const mocks = vi.hoisted(() => ({
   login: vi.fn(), setToken: vi.fn(), replace: vi.fn().mockResolvedValue(undefined),
 }))
-vi.mock('../lib/api', () => ({ login: mocks.login }))
+vi.mock('../lib/api', () => ({
+  login: mocks.login,
+  getPasskeyStatus: vi.fn().mockResolvedValue({ enabled: false }),
+  loginPasskeyOptions: vi.fn(),
+  verifyPasskeyLogin: vi.fn(),
+}))
 vi.mock('vue-router', () => ({ useRouter: () => ({ replace: mocks.replace }) }))
 vi.mock('../stores/auth', () => ({ useAuthStore: () => ({
   isAuthenticated: false, isTokenExpired: () => true, setToken: mocks.setToken,
@@ -56,10 +61,30 @@ describe('login TOTP steps', () => {
     expect(mocks.login).toHaveBeenCalledTimes(1)
   })
 
+  it.each(['ABCD-EFGH', 'abcd-efgh', 'ABCDEFGH'])('accepts one-time recovery code %s', async code => {
+    const wrapper = await challenge()
+    mocks.login.mockResolvedValueOnce({ access_token: 'recovery-token', token_type: 'bearer' })
+    await wrapper.get('#login-totp').setValue(code)
+    expect((wrapper.get('button[type="submit"]').element as HTMLButtonElement).disabled).toBe(false)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(mocks.login).toHaveBeenLastCalledWith({ username: 'admin', password: 'password', totp_code: code })
+    expect(mocks.setToken).toHaveBeenCalledWith('recovery-token')
+    expect(mocks.replace).toHaveBeenCalledWith('/dashboard')
+  })
+
+  it.each(['ABCD-EFGI', '1234-5678', 'ABCD-EFG', 'ABCD-EFGHJ'])('blocks invalid recovery-like code %s', async code => {
+    const wrapper = await challenge()
+    await wrapper.get('#login-totp').setValue(code)
+    expect((wrapper.get('button[type="submit"]').element as HTMLButtonElement).disabled).toBe(true)
+    await wrapper.get('form').trigger('submit')
+    expect(mocks.login).toHaveBeenCalledTimes(1)
+  })
+
   it('submits a complete code then stores the token and navigates', async () => {
     const wrapper = await challenge()
     mocks.login.mockResolvedValueOnce({ access_token: 'verified-token', token_type: 'bearer' })
-    await wrapper.get('#login-totp').setValue('123456')
+    await wrapper.get('#login-totp').setValue('123\u00a0456')
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     expect(mocks.login).toHaveBeenLastCalledWith({ username: 'admin', password: 'password', totp_code: '123456' })

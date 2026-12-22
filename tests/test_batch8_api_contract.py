@@ -26,6 +26,50 @@ ADDITIVE_RUNTIME_SCHEMAS = {
     "RuntimeRunDetail",
     "RuntimeStorage",
 }
+ADDITIVE_DEBUG_SCHEMAS = {
+    "DebugButton",
+    "DebugCreate",
+    "DebugEdit",
+    "DebugExecute",
+    "DebugExport",
+    "DebugMessage",
+    "DebugNextStep",
+    "DebugResolve",
+    "DebugSessionOut",
+    "DebugStepResult",
+    "DebugVersion",
+}
+# 恢复码特性新增两个 schema；EnableTOTPResponse/TOTPStatusResponse 仅新增字段，
+# 二者继续纳入稳定契约摘要，baseline 已随该 additive 字段更新。
+ADDITIVE_TOTP_RECOVERY_SCHEMAS = {
+    "RegenerateRecoveryCodesRequest",
+    "RegenerateRecoveryCodesResponse",
+}
+
+ADDITIVE_PASSKEY_SCHEMAS = {
+    "CeremonyResponse",
+    "PasskeyOptions",
+    "PasskeyOut",
+    "PasskeyStatusResponse",
+    "RegistrationResponse",
+    "RenamePasskey",
+    "StepUp",
+}
+
+
+ADDITIVE_CLEANUP_PATHS = {
+    "/api/accounts/{account_name}/cleanup/targets",
+    "/api/accounts/cleanup/execute",
+    "/api/accounts/cleanup/receipts/{request_id}",
+}
+ADDITIVE_CLEANUP_SCHEMAS = {
+    "CleanupExecuteRequest",
+    "CleanupItem",
+    "CleanupReceiptResponse",
+    "CleanupResult",
+    "CleanupTarget",
+    "CleanupTargetsResponse",
+}
 
 
 def _contract_digest(contract):
@@ -43,13 +87,13 @@ def _contract_digest(contract):
         ("ops", "651c48e16d9b94037ff9ab1b96e3ee59497f8d6037a6a8c642c56c38b4a40e32"),
         (
             "sign-tasks",
-            "c24afff73102020f5ae929c7af2c82df604b2af18a4e1b7098d24823d761dc00",
+            "04040ca5f439b43d474a0fa1d38a3bd606d025e3f8d8d283d997b64174780698",
         ),
         ("config", "1325bafa4f69a639e8d372e3c0daa924e4b91bcb35cdc71b2a747d22255af8b5"),
         ("plugins", "e05b3ad0ded5e61f16ffcd157f58ea4531d967a5aea70d503a86c55fc10ffe2e"),
         (
             "components",
-            "69472e9f5bb370122be2cb5b79cae9577c8b2e28683f282829dc39d126551a48",
+            "921ab77c32ff33bc65efcccfdd99741887950300a05be6b2cfc41719fa38708d",
         ),
     ],
 )
@@ -59,21 +103,31 @@ def test_batch8_openapi_contract(section, baseline_digest):
     schema = app.openapi()
     if section == "components":
         schemas = schema["components"]["schemas"]
-        assert ADDITIVE_RUNTIME_SCHEMAS <= schemas.keys()
+        additive_schemas = (
+            ADDITIVE_RUNTIME_SCHEMAS
+            | ADDITIVE_CLEANUP_SCHEMAS
+            | ADDITIVE_DEBUG_SCHEMAS
+            | ADDITIVE_TOTP_RECOVERY_SCHEMAS
+            | ADDITIVE_PASSKEY_SCHEMAS
+        )
+        assert additive_schemas <= schemas.keys()
         contract = {
             **schema["components"],
             "schemas": {
                 name: model
                 for name, model in schemas.items()
-                if name not in ADDITIVE_RUNTIME_SCHEMAS
+                if name not in additive_schemas
             },
         }
     else:
         prefix = f"/api/{section}"
+        if section == "accounts":
+            assert ADDITIVE_CLEANUP_PATHS <= schema["paths"].keys()
         contract = {
             path: operations
             for path, operations in schema["paths"].items()
-            if path == prefix or path.startswith(prefix + "/")
+            if (path == prefix or path.startswith(prefix + "/"))
+            and path not in ADDITIVE_CLEANUP_PATHS
         }
     assert _contract_digest(contract) == baseline_digest
 
@@ -130,3 +184,39 @@ def test_sign_task_route_delegates_flow_compilation_and_avatar_download():
     }
     assert "backend.services.telegram" not in imports
     assert not any(name.startswith("tg_signer.core.flow_") for name in imports)
+
+
+def test_debug_contract_is_additive_and_authenticated():
+    from backend.main import app
+
+    schema = app.openapi()
+    models = schema["components"]["schemas"]
+    for model, field, field_type in [
+        ("DebugMessage", "revision", "string"),
+        ("DebugButton", "index", "integer"),
+    ]:
+        assert models[model]["properties"][field]["type"] == field_type
+        assert field not in models[model].get("required", [])
+    base = "/api/debug-sessions"
+    methods = {
+        "": ("post", "201", "DebugSessionOut"),
+        "/{session_id}": ("get", "200", "DebugSessionOut"),
+        "/{session_id}/actions": ("put", "200", "DebugSessionOut"),
+        "/{session_id}/step": ("post", "200", "DebugSessionOut"),
+        "/{session_id}/resolve": ("post", "200", "DebugSessionOut"),
+        "/{session_id}/cancel": ("post", "200", "DebugSessionOut"),
+        "/{session_id}/export": ("get", "200", "DebugExport"),
+    }
+    paths = {
+        key: value for key, value in schema["paths"].items() if key.startswith(base)
+    }
+    assert set(paths) == {base + suffix for suffix in methods}
+    for suffix, (method, status_code, model) in methods.items():
+        assert set(paths[base + suffix]) == {method}
+        operation = paths[base + suffix][method]
+        assert operation["security"] == [{"OAuth2PasswordBearer": []}]
+        assert operation["responses"][status_code]["content"]["application/json"][
+            "schema"
+        ] == {
+            "$ref": f"#/components/schemas/{model}",
+        }

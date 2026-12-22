@@ -22,6 +22,7 @@ const props = withDefaults(
     showAdaptiveSchedule?: boolean
     /** 延迟动作是否必须填写有效值（群发页需要）。 */
     delayRequired?: boolean
+    allowJoinChat?: boolean
     adaptiveScheduleEnabled?: boolean
     adaptiveSchedulePaddingSeconds?: number
     adaptiveSchedulePatterns?: string[]
@@ -30,6 +31,7 @@ const props = withDefaults(
     allowCustomPlugin: true,
     showAdaptiveSchedule: true,
     delayRequired: false,
+    allowJoinChat: true,
   },
 )
 
@@ -122,6 +124,7 @@ const onDrop = (targetIdx: number) => {
         :total="actions.length"
         :allow-custom-plugin="props.allowCustomPlugin"
         :delay-required="props.delayRequired"
+        :allow-join-chat="props.allowJoinChat"
         :available-plugins="availablePlugins"
         :plugin-info="getPluginInfo(action.value)"
         :is-dragged="draggedIdx === idx"

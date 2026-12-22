@@ -3,6 +3,7 @@ import type { SignTaskChat } from '../../lib/api'
 import type { RawTaskAction, TaskActionItem } from '../../lib/types'
 import type { TargetChatDraft } from './TaskFormTargetSection.vue'
 import { parseActions as parseActionsUtil, parseStepsToActions } from '../../lib/task-form-utils'
+import { parseJoinChatFlowGraph } from '../../lib/task-join-chat-flow'
 
 export interface ListenerFormState {
   keywords: string
@@ -61,8 +62,9 @@ export const toListenerPayloadFields = (listener: ListenerFormState) => ({
   listenerActiveTimeEnd: listener.activeTimeEnd,
 })
 
-export const parseableRawActions = (raw: SignTaskChat | undefined): TaskActionItem[] | null => {
+export const parseableRawActions = (raw: Pick<SignTaskChat, 'actions' | 'steps' | 'flow_graph'> | undefined): TaskActionItem[] | null => {
   if (!raw) return null
+  if (raw.flow_graph) return parseJoinChatFlowGraph(raw.flow_graph)
   if (Array.isArray(raw.actions) && raw.actions.length > 0) {
     const la = (raw.actions as RawTaskAction[]).find((a) => a.action === 8)
     if (la) {
@@ -81,6 +83,11 @@ export const hydrateFlowFromPrimaryChat = (
   listener: ListenerFormState,
   setActions: (items: TaskActionItem[]) => void,
 ): boolean => {
+  if (primary.flow_graph) {
+    const parsed = parseJoinChatFlowGraph(primary.flow_graph)
+    if (parsed) setActions(parsed)
+    return Boolean(parsed)
+  }
   const applyRawActions = (raw: RawTaskAction[]) => {
     const parsed = parseActionsUtil(raw)
     if (parsed.length > 0) setActions(parsed)
@@ -103,13 +110,13 @@ export const hydrateFlowFromPrimaryChat = (
       listener.activeTimeEnd = String(la.active_time_end)
     }
     if (la.continue_actions) applyRawActions(la.continue_actions)
-    return !primary.flow_graph
+    return true
   }
   if (primary.steps) {
     const parsedSteps = parseStepsToActions(primary.steps)
     if (parsedSteps && parsedSteps.length > 0) {
       setActions(parsedSteps)
-      return !primary.flow_graph
+      return true
     }
     if (primary.actions) {
       applyRawActions(primary.actions)
@@ -138,6 +145,9 @@ export const mergeUpdatedTargetChats = (
     if (!raw || !initial) return fallbackChats[index]!
     const updated = { ...raw }
     if (draft.chatId !== initial.chatId) updated.chat_id = draft.chatId
+    if (draft.resolvedTarget !== initial.resolvedTarget) {
+      updated.resolved_target = draft.resolvedTarget
+    }
     if (draft.chatName !== initial.chatName) updated.name = draft.chatName
     if (draft.messageThreadId !== initial.messageThreadId) {
       updated.message_thread_id = draft.messageThreadId ? Number(draft.messageThreadId) : undefined
@@ -247,6 +257,7 @@ const reorderAction = (from: number, to: number) => {
     :actions="actions"
     :step-num="scheduleMode === 'listen' ? '04' : '03'"
     :allow-custom-plugin="true"
+    :allow-join-chat="scheduleMode !== 'listen'"
     :adaptive-schedule-enabled="adaptive.enabled"
     :adaptive-schedule-padding-seconds="adaptive.paddingSeconds"
     :adaptive-schedule-patterns="adaptive.patterns"

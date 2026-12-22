@@ -13,9 +13,10 @@ from fastapi import FastAPI, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
-from fastapi.staticfiles import StaticFiles
+from sqlalchemy.exc import SQLAlchemyError
 
 from backend.api import router as api_router  # noqa: E402
+from backend.core.body_limit import RequestBodyLimitMiddleware  # noqa: E402
 from backend.core.config import get_settings  # noqa: E402
 from backend.core.database import (  # noqa: E402
     Base,
@@ -25,6 +26,12 @@ from backend.core.database import (  # noqa: E402
     run_migrations,
 )
 from backend.core.rate_limit_middleware import RateLimitMiddleware  # noqa: E402
+from backend.core.security_headers import SecurityHeadersMiddleware  # noqa: E402
+from backend.core.static_cache import (  # noqa: E402
+    ImmutableStaticFiles,
+    apply_static_cache_headers,
+    should_skip_spa_fallback,
+)
 from backend.scheduler import (  # noqa: E402
     init_scheduler,
     run_startup_catch_up,
@@ -189,6 +196,18 @@ app.state.startup_errors = {}
 app.state.start_time = time.time()
 
 
+@app.exception_handler(SQLAlchemyError)
+async def database_exception_handler(request: Request, exc: SQLAlchemyError):
+    # 在 ExceptionMiddleware 内处理，避免把含 SQL 参数的异常交给 ASGI 服务器。
+    logging.getLogger("backend.exception").error(
+        "Unhandled database exception: %s", type(exc).__name__
+    )
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content={"detail": "Internal Server Error"},
+    )
+
+
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
     """全局异常处理器：仅捕获未处理的异常，不拦截 HTTPException"""
@@ -197,6 +216,8 @@ async def global_exception_handler(request: Request, exc: Exception):
 
     if isinstance(exc, FastAPIHTTPException):
         raise exc
+    if isinstance(exc, SQLAlchemyError):
+        return await database_exception_handler(request, exc)
 
     # 记录请求上下文便于复现：方法/路径/客户端 IP/脱敏 query；
     # token 等敏感查询参数（如 SSE 鉴权）一律打码，避免凭据入日志
@@ -270,6 +291,8 @@ app.add_middleware(GZipMiddleware, minimum_size=1000)
 
 app.add_middleware(RateLimitMiddleware)
 
+app.add_middleware(RequestBodyLimitMiddleware)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_allow_origins,
@@ -277,6 +300,9 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "Accept"],
 )
+
+# 最外层：为所有响应（含 CORS/限流/请求体/维护闸门）补齐安全头、请求 ID 与 HSTS
+app.add_middleware(SecurityHeadersMiddleware, docs_enabled=_docs_url is not None)
 
 # API 路由必须在静态文件挂载之前注册，并使用 /api 前缀
 app.include_router(api_router, prefix="/api")
@@ -345,7 +371,7 @@ frontend_dev_url = os.getenv("FRONTEND_DEV_SERVER_URL", "http://127.0.0.1:3000")
 if assets_dir.exists():
     app.mount(
         "/assets",
-        StaticFiles(directory=str(assets_dir)),
+        ImmutableStaticFiles(directory=str(assets_dir)),
         name="spa_assets",
     )
 
@@ -382,20 +408,38 @@ async def serve_spa(full_path: str):
     SPA fallback: 对于所有非 API 路由，返回 index.html
     这样刷新页面时不会 404
     """
+    # 未匹配到任何 API 路由时返回标准 404，避免被 SPA 入口掩盖
+    if full_path == "api" or full_path.startswith("api/"):
+        return JSONResponse(
+            status_code=status.HTTP_404_NOT_FOUND,
+            content={"detail": "Not Found"},
+        )
+
+    web_root = web_dir.resolve()
     # 检查是否是静态文件请求（带路径遍历防护）
     file_path = _resolve_web_file(full_path)
     if file_path is not None:
-        return FileResponse(file_path)
+        response = FileResponse(file_path)
+        apply_static_cache_headers(response, file_path.relative_to(web_root))
+        return response
 
     # 尝试添加 .html 后缀
     html_path = _resolve_web_file(f"{full_path}.html")
     if html_path is not None:
-        return FileResponse(html_path)
+        response = FileResponse(html_path)
+        apply_static_cache_headers(response, html_path.relative_to(web_root))
+        return response
+
+    # 缺失的 PWA/静态资源必须返回 404，不能被 SPA fallback 包装成 index.html
+    if should_skip_spa_fallback(full_path):
+        return Response(content="Not Found", status_code=status.HTTP_404_NOT_FOUND)
 
     # 否则返回 index.html（SPA 路由）
-    index_path = web_dir / "index.html"
-    if index_path.exists():
-        return FileResponse(index_path)
+    index_path = _resolve_web_file("index.html")
+    if index_path is not None:
+        response = FileResponse(index_path)
+        apply_static_cache_headers(response, index_path.relative_to(web_root))
+        return response
 
     # 如果 index.html 也不存在，开发模式下重定向到前端开发服务器，生产环境返回 404
     if os.getenv("FRONTEND_DEV_SERVER_URL"):
@@ -516,6 +560,14 @@ async def on_startup() -> None:
     runtime_ctx.supervisor.spawn(
         runtime_ctx.telemetry.sample_loop_lag(),
         name="backend-event-loop-lag",
+        group="core",
+    )
+
+    from backend.services.debug_sessions import cleanup_debug_sessions
+
+    runtime_ctx.supervisor.spawn(
+        cleanup_debug_sessions(),
+        name="backend-debug-session-cleanup",
         group="core",
     )
 

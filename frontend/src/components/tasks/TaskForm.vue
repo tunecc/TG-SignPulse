@@ -5,6 +5,7 @@ import { getAuthToken } from '../../lib/api/core'
 import { useLatestResponseGuard } from '../../lib/latest-response'
 import type { SignTask, AccountInfo, ChatInfo, CreateSignTaskRequest, UpdateSignTaskRequest, SignTaskChat } from '../../lib/api'
 import TaskFormBasicSection from './TaskFormBasicSection.vue'
+import TaskDebugPanel from './TaskDebugPanel.vue'
 import TaskFormAdvancedSection, { shouldAutoExpandAdvanced } from './TaskFormAdvancedSection.vue'
 import TaskFormTargetSection, { type TargetChatDraft } from './TaskFormTargetSection.vue'
 import TaskFormFlowSection, {
@@ -17,14 +18,17 @@ import TaskFormFlowSection, {
 } from './TaskFormFlowSection.vue'
 import { useI18n } from '../../composables/useI18n'
 import { useToast } from '../../composables/useToast'
+import type { ResolvedTaskTarget } from '../../lib/api'
 import type { TaskActionItem } from '../../lib/types'
 import { getErrorCode, getLocalizedErrorMessage } from '../../lib/types'
 import { notifyApiError } from '../../lib/notify'
-import { nextActionId } from '../../lib/task-form-utils'
+import { JOIN_CHAT_DAILY_LIMIT, JOIN_CHAT_MAX_INTERVAL_SECONDS, joinChatValidation, nextActionId } from '../../lib/task-form-utils'
 import { buildTaskFormPayload, buildTaskMetadataPatch, buildTargetFlowPatch, taskTargetKey } from '../../lib/task-form-payload'
+import { activeJoinReply, joinReplyValidation } from '../../lib/task-join-chat-flow'
 import { buildScheduleCron, parseTaskSchedule } from '../../lib/task-schedule'
 import { sumSendDelayRange } from '../../lib/task-broadcast-estimate'
 import { devLog } from '../../lib/devLog'
+import { isLinearDebugTarget } from '../../lib/task-debug-actions'
 
 const { t } = useI18n()
 const toast = useToast()
@@ -35,9 +39,16 @@ const props = defineProps<{
   preferAccount?: string | null
   /** 真实「编辑已有任务」；模板预填仍走新建流程 */
   editingExisting?: boolean
+  /** 锁定任务名（仅真实「编辑已有任务」）；模板新建名称可改且需校验 */
+  lockTaskName?: boolean
 }>()
-const emit = defineEmits<{ (e: 'dirty-change', dirty: boolean): void }>()
+const emit = defineEmits<{
+  'dirty-change': [dirty: boolean]
+  'debug-task-created': []
+  'debug-saving': [busy: boolean]
+}>()
 
+const targetSectionRef = ref<InstanceType<typeof TaskFormTargetSection> | null>(null)
 const basicSectionRef = ref<InstanceType<typeof TaskFormBasicSection> | null>(null)
 const accounts = ref<AccountInfo[]>([])
 const selectedAccounts = ref<string[]>([])
@@ -79,8 +90,9 @@ const createEmptyDraft = (sourceAccount = ''): TargetChatDraft => ({
 const targetChats = ref<TargetChatDraft[]>([createEmptyDraft()])
 const activeChatIndex = ref(0)
 const activeChat = computed(() => targetChats.value[activeChatIndex.value] || targetChats.value[0])
-const editingExisting = computed(() => Boolean(props.initialTask && props.editingExisting))
-const isEditing = computed(() => Boolean(props.editingExisting))
+// 编辑入口兼容两种传参：编辑弹窗传 editingExisting，模板/测试沿用上游的 lockTaskName
+const editingExisting = computed(() => Boolean(props.initialTask && (props.editingExisting || props.lockTaskName)))
+const isEditing = computed(() => Boolean(props.editingExisting || props.lockTaskName))
 const draftReady = ref(false)
 let initialDraft: CreateSignTaskRequest | undefined
 const originalTargets = new Map<number, SignTaskChat>()
@@ -93,9 +105,16 @@ const activeRawTarget = computed(() => activeChat.value && originalTargets.get(a
 
 const canEditTargetFlow = computed(() => {
   const raw = activeRawTarget.value
-  return Boolean(raw && !raw.flow_graph && parseableRawActions(raw))
+  return Boolean(raw && parseableRawActions(raw))
 })
-const flowEditorSnapshot = () => JSON.stringify({ scheduleMode: scheduleMode.value, actions: actions.value, listener })
+const flowEditorSnapshot = () => JSON.stringify({
+  scheduleMode: scheduleMode.value,
+  actions: actions.value.map(({ joinReply, ...action }) => {
+    if (action.type === 'join_chat' && joinReply?.enabled) return { ...action, value: '', joinReply }
+    return action
+  }),
+  listener,
+})
 
 const loadTargetFlow = (draftId: number, raw: SignTaskChat) => {
   // 回填表单触发同步监听，临时关闭写入以避免产生未经编辑的流程草稿。
@@ -127,9 +146,29 @@ watch(() => activeChat.value?.id, (draftId, previousId) => {
   }
 }, { flush: 'sync' })
 
+type DebugSeed = InstanceType<typeof TaskDebugPanel>['$props']
+const debugSeed = ref<Pick<DebugSeed, 'accounts' | 'initialAccount' | 'initialTarget' | 'initialActions' | 'schedule'>>()
+const debugAllowed = computed(() => scheduleMode.value === 'scheduled'
+  && (!editingExisting.value || flowEditorEnabled.value)
+  && !activeChat.value?.messageThreadId
+  && !activeChat.value?.senderFilter
+  && isLinearDebugTarget(activeRawTarget.value))
+const debugTarget = computed(() => {
+  const draft = activeChat.value
+  if (!draft?.chatId || !selectedAccounts.value.includes(draft.sourceAccount) || targetSectionRef.value?.hasPendingTarget) return
+  const confirmedAccount = draft.resolvedSourceAccount ?? initialTargets.get(draft.id)?.sourceAccount
+  if (confirmedAccount !== undefined && confirmedAccount !== draft.sourceAccount) return
+  return { id: draft.chatId, name: draft.chatName, resolved: draft.resolvedTarget }
+})
+
 const selectedChatId = computed({
   get: () => activeChat.value?.chatId ?? 0,
-  set: (v: number) => { if (activeChat.value) activeChat.value.chatId = v },
+  set: (v: number) => {
+    if (!activeChat.value || activeChat.value.chatId === v) return
+    activeChat.value.chatId = v
+    delete activeChat.value.resolvedTarget
+    activeChat.value.resolvedSourceAccount = selectedAccount.value
+  },
 })
 const selectedChatName = computed({
   get: () => activeChat.value?.chatName ?? '',
@@ -147,6 +186,18 @@ const selectedAccount = computed({
   get: () => activeChat.value?.sourceAccount || selectedAccounts.value[0] || '',
   set: (v: string) => { if (activeChat.value) activeChat.value.sourceAccount = v },
 })
+
+const openDebug = () => {
+  if (!debugAllowed.value) return
+  const list = [...selectedAccounts.value]
+  debugSeed.value = {
+    accounts: list,
+    initialAccount: list.includes(selectedAccount.value) ? selectedAccount.value : list[0],
+    initialTarget: debugTarget.value,
+    initialActions: JSON.parse(JSON.stringify(actions.value)),
+    schedule: { ...schedule.value, days: [...schedule.value.days] },
+  }
+}
 
 const hydrateFromTask = (task: SignTask) => {
   createMode.value = 'shared'
@@ -179,6 +230,7 @@ const hydrateFromTask = (task: SignTask) => {
       id: nextChatDraftId(),
       chatId: Number(chat.chat_id) || 0,
       chatName: chat.name || '',
+      resolvedTarget: chat.resolved_target,
       messageThreadId: chat.message_thread_id ? String(chat.message_thread_id) : '',
       senderFilter: chat.sender_filter || '',
       sourceAccount: chat.source_account || selectedAccounts.value[0] || accounts.value[0]?.name || '',
@@ -224,6 +276,7 @@ const loadAccounts = async () => {
 }
 
 let loadChatsAbort: AbortController | null = null
+let availableChatsAccount = ''
 const loadChats = async (account: string, forceRefresh = false) => {
   if (loadChatsAbort) { loadChatsAbort.abort(); loadChatsAbort = null }
   const controller = new AbortController()
@@ -232,10 +285,12 @@ const loadChats = async (account: string, forceRefresh = false) => {
   chatState.error = ''
   try {
     const result = await getAccountChats(getAuthToken(), account, forceRefresh, controller.signal)
-    if (controller.signal.aborted) return
+    if (controller.signal.aborted || selectedAccount.value !== account) return
     chatState.available = result || []
+    availableChatsAccount = account
   } catch (e: unknown) {
-    if (controller.signal.aborted) return
+    if (controller.signal.aborted || selectedAccount.value !== account) return
+    availableChatsAccount = ''
     chatState.error = getErrorCode(e) === 'ACCOUNT_SESSION_INVALID'
       ? t('taskForm.sessionInvalid')
       : t('taskForm.loadFailed')
@@ -250,44 +305,67 @@ const refreshChats = async () => {
   await loadChats(selectedAccount.value, true)
 }
 
-watch(selectedAccounts, (v) => {
-  if (v.length > 0 && !v.includes(selectedAccount.value)) selectedAccount.value = v[0]
-  else if (v.length === 0) { selectedAccount.value = ''; chatState.available = [] }
+watch(selectedAccounts, (accounts) => {
+  for (const draft of targetChats.value) {
+    if (accounts.includes(draft.sourceAccount)) continue
+    if (draft.chatId) draft.resolvedSourceAccount ??= draft.sourceAccount
+    draft.sourceAccount = accounts[0] || ''
+  }
+  if (!accounts.length) chatState.available = []
 })
-watch(selectedAccount, async (v) => {
+let searchTimer: ReturnType<typeof setTimeout> | undefined
+const chatSearchGuard = useLatestResponseGuard()
+const cancelChatSearch = () => {
+  clearTimeout(searchTimer)
+  searchTimer = undefined
+  chatSearchGuard.invalidate()
+  chatState.searchLoading = false
+}
+
+watch(selectedAccount, async (account) => {
+  cancelChatSearch()
+  chatState.search = ''
+  chatState.searchResults = []
+  chatState.bulkSelectedIds = []
   chatState.available = []
-  if (v) {
-    await loadChats(v, false)
-    if (chatState.available.length === 0 && v === selectedAccount.value) await loadChats(v, true)
-  } else {
+  availableChatsAccount = ''
+  if (!account) {
+    loadChatsAbort?.abort()
     chatState.refreshing = false
+    return
+  }
+  await loadChats(account, false)
+  if (chatState.available.length === 0 && account === selectedAccount.value) {
+    await loadChats(account, true)
   }
 })
 
-let searchTimer: ReturnType<typeof setTimeout> | null = null
-const chatSearchGuard = useLatestResponseGuard()
-watch(() => chatState.search, (v) => {
-  if (!v.trim()) { chatState.searchResults = []; return }
-  if (searchTimer) clearTimeout(searchTimer)
+watch(() => chatState.search, (value) => {
+  cancelChatSearch()
+  const query = value.trim()
+  const account = selectedAccount.value
+  if (!query || !account) {
+    chatState.searchResults = []
+    return
+  }
   const seq = chatSearchGuard.next()
+  const isCurrent = () => chatSearchGuard.isCurrent(seq) && selectedAccount.value === account
   searchTimer = setTimeout(async () => {
+    if (!isCurrent()) return
     chatState.searchLoading = true
     try {
-      const r = await searchAccountChats(getAuthToken(), selectedAccount.value, v.trim())
-      if (!chatSearchGuard.isCurrent(seq)) return
-      chatState.searchResults = r.items || []
+      const r = await searchAccountChats(getAuthToken(), account, query)
+      if (isCurrent()) chatState.searchResults = r.items || []
     } catch (e: unknown) {
-      if (!chatSearchGuard.isCurrent(seq)) return
-      devLog.error('chat search failed', e)
+      if (isCurrent()) devLog.error('chat search failed', e)
     } finally {
-      if (chatSearchGuard.isCurrent(seq)) chatState.searchLoading = false
+      if (isCurrent()) chatState.searchLoading = false
     }
   }, 300)
 })
 onUnmounted(() => {
-  if (searchTimer) clearTimeout(searchTimer)
+  cancelChatSearch()
   loadChatsAbort?.abort()
-  chatSearchGuard.invalidate()
 })
 
 const selectChat = (c: ChatInfo) => {
@@ -295,6 +373,27 @@ const selectChat = (c: ChatInfo) => {
   selectedChatName.value = c.title || c.username || String(c.id)
   chatState.search = ''
   chatState.searchResults = []
+}
+const confirmDirectTarget = (target: ResolvedTaskTarget) => {
+  const draft = activeChat.value
+  if (!draft || !selectedAccounts.value.includes(selectedAccount.value)) return
+  if (target.id !== selectedChatId.value) messageThreadId.value = ''
+  selectChat(target)
+  draft.resolvedTarget = { username: target.username }
+  draft.resolvedSourceAccount = selectedAccount.value
+  draft.sourceAccount = selectedAccount.value
+}
+const firstTextAction = computed(() => actions.value.find(action => action.type === 'send_text'))
+const startActionMode = computed(() => {
+  if (editingExisting.value && !flowEditorEnabled.value) return
+  if (scheduleMode.value === 'listen' && listener.pushChannel !== 'continue') return
+  if (!firstTextAction.value) return 'add'
+  return firstTextAction.value.value ? 'replace' : 'fill'
+})
+const applyStartCommand = (command: string) => {
+  if (!startActionMode.value) return
+  if (firstTextAction.value) firstTextAction.value.value = command
+  else actions.value.push({ id: nextActionId(), type: 'send_text', value: command, aiPrompt: '' })
 }
 const addTargetChat = () => {
   targetChats.value.push(createEmptyDraft(selectedAccounts.value[0] || ''))
@@ -313,14 +412,16 @@ const toggleBulkChat = (chatId: number) => {
 const applyBulkPickedChats = () => {
   if (!chatState.bulkSelectedIds.length) { toast.error(t('taskForm.noChatSelected')); return }
   const existing = new Set(targetChats.value.map((c) => c.chatId).filter(Boolean))
-  const source = selectedAccount.value || selectedAccounts.value[0] || ''
+  const source = selectedAccount.value
+  if (!source || availableChatsAccount !== source || !selectedAccounts.value.includes(source)) return
   let added = 0
   for (const id of chatState.bulkSelectedIds) {
     if (existing.has(id)) continue
     const chat = chatState.available.find((c) => c.id === id)
+    if (!chat) continue
     const draft: TargetChatDraft = {
-      id: nextChatDraftId(), chatId: id, chatName: chat?.title || chat?.username || String(id),
-      messageThreadId: '', senderFilter: '', sourceAccount: source,
+      id: nextChatDraftId(), chatId: id, chatName: chat.title || chat.username || String(id),
+      messageThreadId: '', senderFilter: '', sourceAccount: source, resolvedSourceAccount: source,
     }
     if (targetChats.value.length === 1 && !targetChats.value[0].chatId) targetChats.value[0] = draft
     else targetChats.value.push(draft)
@@ -395,9 +496,58 @@ const buildUpdatePatch = (): UpdateSignTaskRequest => {
   }
   return patch
 }
+const validationSection = ref('task-section-basic')
 const validateForSubmit = (): boolean => {
-  if (!draftReady.value) return false
-  return basicSectionRef.value ? basicSectionRef.value.validate() : true
+  validationSection.value = 'task-section-basic'
+  if (!draftReady.value || (basicSectionRef.value && !basicSectionRef.value.validate())) return false
+
+  const unconfirmed = targetChats.value.findIndex(draft => {
+    if (!draft.sourceAccount || !selectedAccounts.value.includes(draft.sourceAccount)) return true
+    const resolvedSource = draft.resolvedSourceAccount ?? initialTargets.get(draft.id)?.sourceAccount
+    return resolvedSource !== undefined && resolvedSource !== draft.sourceAccount
+  })
+  if (unconfirmed >= 0 || targetSectionRef.value?.hasPendingTarget) {
+    if (unconfirmed >= 0) activeChatIndex.value = unconfirmed
+    validationSection.value = 'task-section-target'
+    toast.error(t('taskForm.directTargetUnconfirmed'))
+    return false
+  }
+
+  const currentActions = scheduleMode.value === 'scheduled' || listener.pushChannel === 'continue'
+    ? actions.value : []
+  // 校验其他会话及未保存的编辑草稿，包括切换到监听后被折叠的动作。
+  const checkedTargets = editingExisting.value
+    ? targetChats.value.map(({ id }) => ({
+        actions: id === activeChat.value?.id && flowEditorEnabled.value
+          ? actions.value
+          : (flowEditorDrafts.get(id)?.actions ?? parseableRawActions(originalTargets.get(id))
+            ?? (originalTargets.has(id) ? [] : currentActions)),
+        engine: originalTargets.get(id)?.execution_engine,
+      }))
+    : [{ actions: currentActions, engine: undefined }]
+  const isClassic = (engine?: string | null) => engine?.trim().toLowerCase() === 'v3'
+  for (const { actions: checkedActions, engine } of checkedTargets) {
+    for (const action of checkedActions) {
+      if (action.type !== 'join_chat') continue
+      const errors = joinChatValidation(action)
+      const reply = activeJoinReply(action)
+      const replyErrors = reply && joinReplyValidation(reply)
+      let message = ''
+      if (scheduleMode.value === 'listen') message = t('taskForm.joinChatListenerUnavailable')
+      else if (reply && (isClassic(engine) || isClassic(props.initialTask?.execution_engine))) message = t('taskForm.joinChatClassicUnavailable')
+      else if (replyErrors?.command) message = t('taskForm.joinChatCommandRequired')
+      else if (replyErrors?.senderId) message = t('taskForm.joinChatSenderInvalid')
+      else if (!reply && errors.target) message = t('taskForm.joinChatTargetInvalid')
+      else if (errors.dailyLimit) message = t('taskForm.joinChatDailyLimitInvalid', { max: JOIN_CHAT_DAILY_LIMIT })
+      else if (errors.interval) message = t('taskForm.joinChatMinIntervalInvalid', { max: JOIN_CHAT_MAX_INTERVAL_SECONDS })
+      if (message) {
+        validationSection.value = 'task-section-flow'
+        toast.error(message)
+        return false
+      }
+    }
+  }
+  return true
 }
 
 const baselineSnapshot = ref<string | null>(null)
@@ -406,14 +556,14 @@ const currentSnapshot = computed(() => JSON.stringify({
   scheduleMode: scheduleMode.value, schedule: schedule.value, retryCount: retryCount.value,
   accountInterval: accountInterval.value,
   createMode: createMode.value, taskTags: taskTags.value, tagsInput: tagsInput.value,
-  targetChats: targetChats.value.map(({ chatId, chatName, messageThreadId, senderFilter, sourceAccount }) => (
-    { chatId, chatName, messageThreadId, senderFilter, sourceAccount }
+  targetChats: targetChats.value.map(({ chatId, chatName, messageThreadId, senderFilter, sourceAccount, resolvedTarget }) => (
+    { chatId, chatName, messageThreadId, senderFilter, sourceAccount, resolvedTarget }
   )),
   flow: editingExisting.value ? [...flowDrafts] : { actions: actions.value, listener: { ...listener } },
   adaptive: { ...adaptive },
   nextTaskOnSuccess: nextTaskOnSuccess.value, nextTaskDelaySeconds: nextTaskDelaySeconds.value,
 }))
-const isDirty = computed(() => baselineSnapshot.value !== null && currentSnapshot.value !== baselineSnapshot.value)
+const isDirty = computed(() => baselineSnapshot.value !== null && (currentSnapshot.value !== baselineSnapshot.value || targetSectionRef.value?.hasPendingTarget === true))
 const markClean = () => { baselineSnapshot.value = currentSnapshot.value }
 watch(isDirty, (val) => { emit('dirty-change', val) }, { immediate: true })
 
@@ -423,76 +573,101 @@ const broadcastAccountCount = computed(() => (
 ))
 const broadcastChatCount = computed(() => targetChats.value.length)
 
-defineExpose({ buildPayload, buildMetadataPatch, buildFlowPatch, buildUpdatePatch, createMode, validateForSubmit, isDirty, markClean })
+defineExpose({ buildPayload, buildMetadataPatch, buildFlowPatch, buildUpdatePatch, createMode, validateForSubmit, validationSection, isDirty, markClean })
 onMounted(() => { loadAccounts() })
 </script>
 
 <template>
   <div class="space-y-6 text-left">
     <!-- 01 基础信息 + 高级选项 -->
-    <TaskFormBasicSection
-      ref="basicSectionRef"
-      v-model:task-name="taskName"
-      v-model:selected-accounts="selectedAccounts"
-      v-model:all-accounts-mode="allAccountsMode"
-      v-model:schedule-mode="scheduleMode"
-      v-model:schedule="schedule"
-      v-model:account-interval="accountInterval"
-      v-model:task-tags="taskTags"
-      v-model:tags-input="tagsInput"
-      :account-options="accountOptions"
-      :account-count="broadcastAccountCount"
-      :chat-count="broadcastChatCount"
-      :message-delay="broadcastMessageDelay"
-    >
-      <TaskFormAdvancedSection
-        v-model:show-advanced="showAdvanced"
-        v-model:retry-count="retryCount"
-        v-model:next-task-on-success="nextTaskOnSuccess"
-        v-model:next-task-delay-seconds="nextTaskDelaySeconds"
-      />
-    </TaskFormBasicSection>
+    <section id="task-section-basic">
+      <TaskFormBasicSection
+        ref="basicSectionRef"
+        v-model:task-name="taskName"
+        v-model:selected-accounts="selectedAccounts"
+        v-model:all-accounts-mode="allAccountsMode"
+        v-model:schedule-mode="scheduleMode"
+        v-model:schedule="schedule"
+        v-model:account-interval="accountInterval"
+        v-model:task-tags="taskTags"
+        v-model:tags-input="tagsInput"
+        :account-options="accountOptions"
+        :account-count="broadcastAccountCount"
+        :chat-count="broadcastChatCount"
+        :message-delay="broadcastMessageDelay"
+        :lock-task-name="props.lockTaskName"
+      >
+        <TaskFormAdvancedSection
+          v-model:show-advanced="showAdvanced"
+          v-model:retry-count="retryCount"
+          v-model:next-task-on-success="nextTaskOnSuccess"
+          v-model:next-task-delay-seconds="nextTaskDelaySeconds"
+        />
+      </TaskFormBasicSection>
+    </section>
 
     <!-- 02 目标会话 -->
-    <TaskFormTargetSection
-      v-model:active-chat-index="activeChatIndex"
-      v-model:create-mode="createMode"
-      v-model:selected-account="selectedAccount"
-      v-model:selected-chat-id="selectedChatId"
-      v-model:selected-chat-name="selectedChatName"
-      v-model:message-thread-id="messageThreadId"
-      v-model:sender-filter="senderFilter"
-      v-model:chat-search="chatState.search"
-      :is-editing="isEditing"
-      :target-chats="targetChats"
-      :selected-accounts="selectedAccounts"
-      :show-advanced="showAdvanced"
-      :available-chats="chatState.available"
-      :chat-search-results="chatState.searchResults"
-      :chat-search-loading="chatState.searchLoading"
-      :chat-list-refreshing="chatState.refreshing"
-      :chat-list-error="chatState.error"
-      :bulk-selected-chat-ids="chatState.bulkSelectedIds"
-      @add-target="addTargetChat"
-      @remove-target="removeTargetChat"
-      @refresh-chats="refreshChats"
-      @select-chat="selectChat"
-      @toggle-bulk-chat="toggleBulkChat"
-      @apply-bulk-picked="applyBulkPickedChats"
-    />
+    <section id="task-section-target">
+      <TaskFormTargetSection
+        ref="targetSectionRef"
+        v-model:active-chat-index="activeChatIndex"
+        v-model:create-mode="createMode"
+        v-model:selected-account="selectedAccount"
+        v-model:selected-chat-id="selectedChatId"
+        v-model:selected-chat-name="selectedChatName"
+        v-model:message-thread-id="messageThreadId"
+        v-model:sender-filter="senderFilter"
+        v-model:chat-search="chatState.search"
+        :is-editing="isEditing"
+        :target-chats="targetChats"
+        :selected-accounts="selectedAccounts"
+        :show-advanced="showAdvanced"
+        :available-chats="chatState.available"
+        :chat-search-results="chatState.searchResults"
+        :chat-search-loading="chatState.searchLoading"
+        :chat-list-refreshing="chatState.refreshing"
+        :chat-list-error="chatState.error"
+        :bulk-selected-chat-ids="chatState.bulkSelectedIds"
+        :start-action-mode="startActionMode"
+        @confirm-target="confirmDirectTarget"
+        @apply-start-command="applyStartCommand"
+        @add-target="addTargetChat"
+        @remove-target="removeTargetChat"
+        @refresh-chats="refreshChats"
+        @select-chat="selectChat"
+        @toggle-bulk-chat="toggleBulkChat"
+        @apply-bulk-picked="applyBulkPickedChats"
+      />
+    </section>
 
-    <!-- 03/04 执行流程（高阶流程提示 / 关键词监听 / 动作序列） -->
-    <TaskFormFlowSection
-      v-model:actions="actions"
-      :schedule-mode="scheduleMode"
-      :editing-existing="editingExisting"
-      :can-edit-target-flow="canEditTargetFlow"
-      :flow-editor-enabled="flowEditorEnabled"
-      :preserved-target-label="String(activeRawTarget?.name || activeRawTarget?.chat_id || '')"
-      :listener="listener"
-      :adaptive="adaptive"
-      @patch-listener="Object.assign(listener, $event)"
-      @patch-adaptive="Object.assign(adaptive, $event)"
-    />
+    <!-- 03 执行流程（高阶流程提示 / 关键词监听 / 动作序列） -->
+    <section id="task-section-flow">
+      <TaskFormFlowSection
+        v-model:actions="actions"
+        :schedule-mode="scheduleMode"
+        :editing-existing="editingExisting"
+        :can-edit-target-flow="canEditTargetFlow"
+        :flow-editor-enabled="flowEditorEnabled"
+        :preserved-target-label="String(activeRawTarget?.name || activeRawTarget?.chat_id || '')"
+        :listener="listener"
+        :adaptive="adaptive"
+        @patch-listener="Object.assign(listener, $event)"
+        @patch-adaptive="Object.assign(adaptive, $event)"
+      />
+      <div v-if="!debugSeed && draftReady && selectedAccounts.length" class="mt-3 flex flex-wrap items-center gap-2">
+        <button type="button" class="ui-btn-secondary" :disabled="!debugAllowed" @click="openDebug">
+          {{ t('taskDebug.title') }}
+        </button>
+        <p v-if="!debugAllowed" class="text-xs text-[var(--sp-text-muted)]">{{ t('taskDebug.linearOnly') }}</p>
+      </div>
+      <TaskDebugPanel
+        v-if="debugSeed"
+        v-bind="debugSeed"
+        class="mt-3"
+        @close="debugSeed = undefined"
+        @task-created="emit('debug-task-created')"
+        @saving="emit('debug-saving', $event)"
+      />
+    </section>
   </div>
 </template>

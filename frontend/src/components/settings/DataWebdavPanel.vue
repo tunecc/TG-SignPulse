@@ -11,6 +11,7 @@ import {
   Sparkles,
 } from '@lucide/vue'
 import { useI18n } from '../../composables/useI18n'
+import CustomSelect from '../CustomSelect.vue'
 import type { SettingsFormState } from '../../lib/settings-form'
 import type { BackupStatus, RemoteBackupFile } from '../../lib/api'
 
@@ -19,7 +20,6 @@ const props = defineProps<{
   webdavPasswordSet?: boolean
   backupStatus: BackupStatus | null
   remoteFiles: RemoteBackupFile[]
-  remoteMessage: string
   remoteDownloadName: string
   backupLoading?: boolean
   webdavTestLoading?: boolean
@@ -47,11 +47,6 @@ const update = <K extends keyof SettingsFormState>(key: K, value: SettingsFormSt
 
 const onStringInput = (key: keyof SettingsFormState, e: Event) => {
   update(key, (e.target as HTMLInputElement).value as never)
-}
-
-const onArchiveFormatChange = (e: Event) => {
-  const value = (e.target as HTMLSelectElement).value as 'auto' | 'tar.gz' | 'spbak'
-  emit('update:archiveFormat', value)
 }
 
 const onArchivePasswordInput = (e: Event) => {
@@ -294,16 +289,15 @@ const applyWebdavPreset = (preset: WebdavPreset) => {
       </div>
 
       <!-- WebDAV 远端文件列表 -->
-      <div v-if="remoteFiles.length || remoteMessage" class="text-xs space-y-2 pt-2 border-t border-[var(--sp-border)]">
+      <div v-if="remoteFiles.length" class="text-xs space-y-2 pt-2 border-t border-[var(--sp-border)]">
         <div class="flex items-center justify-between text-[var(--sp-text-muted)]">
-          <span v-if="remoteFiles.length" class="text-[11px] font-medium text-[var(--sp-text-secondary)]">
+          <span class="text-[11px] font-medium text-[var(--sp-text-secondary)]">
             {{ t('settings.remoteFilesCount', { count: remoteFiles.length }) }}
           </span>
-          <span v-else-if="remoteMessage" class="text-[11px]">{{ remoteMessage }}</span>
           <span class="text-[10px] text-[var(--sp-text-muted)]">{{ t('settings.webdavDownloadHint') }}</span>
         </div>
 
-        <ul v-if="remoteFiles.length" class="space-y-1.5 max-h-44 overflow-y-auto">
+        <ul class="space-y-1.5 max-h-44 overflow-y-auto">
           <li
             v-for="f in remoteFiles"
             :key="f.name + (f.mtime || '')"
@@ -335,18 +329,20 @@ const applyWebdavPreset = (preset: WebdavPreset) => {
     <!-- 立即创建备份主按钮 -->
     <div class="pt-4 border-t border-[var(--sp-border)] space-y-3">
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <label class="block">
-          <span class="text-xs font-medium text-[var(--sp-text-secondary)]">{{ t('settings.archiveFormatLabel') }}</span>
-          <select
-            :value="archiveFormat"
-            class="ui-input mt-1 w-full"
-            @change="onArchiveFormatChange"
-          >
-            <option value="auto">{{ t('settings.archiveFormatAuto') }}</option>
-            <option value="tar.gz">{{ t('settings.archiveFormatTarGz') }}</option>
-            <option value="spbak">{{ t('settings.archiveFormatSpbak') }}</option>
-          </select>
-        </label>
+        <div class="space-y-1">
+          <label for="webdav-archive-format" class="block text-xs font-medium text-[var(--sp-text-secondary)]">{{ t('settings.archiveFormatLabel') }}</label>
+          <CustomSelect
+            id="webdav-archive-format"
+            :model-value="archiveFormat"
+            :aria-label="t('settings.archiveFormatLabel')"
+            :options="[
+              { label: t('settings.archiveFormatAuto'), value: 'auto' },
+              { label: t('settings.archiveFormatTarGz'), value: 'tar.gz' },
+              { label: t('settings.archiveFormatSpbak'), value: 'spbak' },
+            ]"
+            @update:model-value="(val) => emit('update:archiveFormat', String(val) as 'auto' | 'tar.gz' | 'spbak')"
+          />
+        </div>
         <label class="block">
           <span class="text-xs font-medium text-[var(--sp-text-secondary)]">{{ t('settings.archivePasswordLabel') }}</span>
           <input

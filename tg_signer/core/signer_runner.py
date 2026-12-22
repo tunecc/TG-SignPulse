@@ -31,6 +31,7 @@ from tg_signer.config import (
     PluginAction,
     SendTextAction,
     SignChatV3,
+    SupportAction,
 )
 from tg_signer.context_vars import task_retry_count_var
 from tg_signer.core.client import Client, get_now
@@ -42,6 +43,7 @@ from tg_signer.log_utils import safe_text_preview
 from tg_signer.utils import read_positive_float_env, read_positive_int_env
 
 logger = logging.getLogger("tg_signer.runtime.runner")
+SIGN_REPLY_HANDLER_GROUP = -1
 
 
 def _copy_action_with(action, **kwargs):
@@ -50,6 +52,34 @@ def _copy_action_with(action, **kwargs):
     elif hasattr(action, "copy"):
         return action.copy(update=kwargs)
     return action
+
+
+def _is_join_chat_kind(kind) -> bool:
+    return kind == SupportAction.JOIN_CHAT or str(kind).upper() in {
+        "JOIN_CHAT",
+        str(SupportAction.JOIN_CHAT.value),
+    }
+
+
+def _chat_contains_join_chat(chat: SignChatV3) -> bool:
+    """经典引擎回退前检查 actions/steps 是否包含加群动作。"""
+    for action in getattr(chat, "actions", None) or []:
+        kind = (
+            action.get("action")
+            if isinstance(action, dict)
+            else getattr(action, "action", None)
+        )
+        if _is_join_chat_kind(kind):
+            return True
+    for step in getattr(chat, "steps", None) or []:
+        kind = (
+            step.get("action_type")
+            if isinstance(step, dict)
+            else getattr(step, "action_type", None)
+        )
+        if _is_join_chat_kind(kind):
+            return True
+    return False
 
 
 class _CutoverNodeExecutor(TelegramNodeExecutor):
@@ -166,6 +196,7 @@ class SignerRunnerMixin:
 
         ``raise_on_error=False`` 时只记录告警并返回 None，用于任务开始前的
         批量预热，避免一个坏会话阻塞整条任务。
+        执行前校验已确认目标时强制刷新，避免复用预热时的可达性结果。
         """
         try:
             from tg_signer.core.peer_resolver import (
@@ -177,6 +208,7 @@ class SignerRunnerMixin:
                 "SIGN_TASK_PEER_DIALOG_LIMIT", DEFAULT_DIALOG_LIMIT, 1
             )
             cache_lookup = getattr(self, "_find_cached_chat", None)
+            confirmed = getattr(chat, "resolved_target", None)
 
             async def _resolve():
                 return await resolve_peer_id(
@@ -186,6 +218,11 @@ class SignerRunnerMixin:
                     expected_name=chat.name,
                     dialog_limit=dialog_limit,
                     cache_lookup=cache_lookup,
+                    **(
+                        {"username": confirmed.username, "exact_id": True}
+                        if confirmed is not None
+                        else {}
+                    ),
                 )
 
             # 经统一 Gateway 借用绑定：peer 解析走账号只读并发预算，并按账号
@@ -210,10 +247,13 @@ class SignerRunnerMixin:
                 chat.chat_id,
                 chat.name,
                 dialog_limit,
+                confirmed.username if confirmed is not None else None,
+                confirmed is not None,
             )
             return await binding.resolve_peer(
                 chat.chat_id,
                 lambda _ref: _resolve(),
+                force_refresh=raise_on_error and confirmed is not None,
                 cache_key=cache_key,
                 on_retry=self._ensure_app_ready,
             )
@@ -241,6 +281,10 @@ class SignerRunnerMixin:
         （例如频道缺 `-100` 前缀），handler 的 filters.chat 需要拿到修正后的 id。
         """
         for chat in chats:
+            if getattr(
+                chat, "resolved_target", None
+            ) is None and self._starts_with_join_chat(chat):
+                continue
             resolution = await self._resolve_chat_peer(chat)
             if resolution is None:
                 continue
@@ -260,6 +304,40 @@ class SignerRunnerMixin:
                     level="WARNING",
                 )
 
+    @staticmethod
+    def _starts_with_join_chat(chat: SignChatV3) -> bool:
+        from tg_signer.core.flow_models import (
+            DelayNode,
+            ExecutionGraph,
+            ParallelNode,
+            SubflowNode,
+        )
+
+        def entry_starts_with_join(graph: ExecutionGraph) -> bool:
+            entry_id = graph.resume_from_node_id or graph.entry_node_id
+            seen = set()
+            # 延时节点不访问聊天，后继 JOIN 仍可负责建立 peer。
+            while isinstance(entry := graph.nodes.get(entry_id), DelayNode):
+                if entry_id in seen:
+                    return False
+                seen.add(entry_id)
+                entry_id = entry.next_node_id
+            if isinstance(entry, SubflowNode) and entry.subflow_graph is not None:
+                return entry_starts_with_join(entry.subflow_graph)
+            if isinstance(entry, ParallelNode):
+                return any(entry_starts_with_join(branch) for branch in entry.branches)
+            return _is_join_chat_kind(getattr(entry, "action_type", None))
+
+        if getattr(chat, "flow_graph", None) or getattr(chat, "steps", None):
+            try:
+                graph = ExecutionGraph.compile(chat)
+            except ValueError:
+                # 预热不替代正式编译，也不因一个会话的无效配置阻断其余会话。
+                return False
+            return entry_starts_with_join(graph)
+        actions = getattr(chat, "actions", None)
+        return bool(actions and _is_join_chat_kind(getattr(actions[0], "action", None)))
+
     async def sign_a_chat(
         self,
         chat: SignChatV3,
@@ -268,6 +346,10 @@ class SignerRunnerMixin:
             hasattr(self, "app")
             and self.app is not None
             and not getattr(self, "_skip_peer_warmup", False)
+            and (
+                getattr(chat, "resolved_target", None) is not None
+                or not self._starts_with_join_chat(chat)
+            )
         ):
             resolution = await self._resolve_chat_peer(chat, raise_on_error=True)
             if resolution is not None:
@@ -329,6 +411,21 @@ class SignerRunnerMixin:
             logger.error(err_msg)
             self.log(err_msg, level="ERROR")
             raise RuntimeError(err_msg)
+        if _chat_contains_join_chat(chat):
+            from tg_signer.core.join_chat import (
+                JoinChatError,
+                JoinChatResult,
+                JoinChatStatus,
+            )
+
+            err_msg = (
+                f"任务 (chat_id={chat.chat_id}) 配置了加群动作，"
+                "加群仅支持 PulseFlow 引擎，"
+                "请移除 PULSEFLOW_ENGINE_OVERRIDE 环境变量后重试"
+            )
+            logger.error(err_msg)
+            self.log(err_msg, level="ERROR")
+            raise JoinChatError(JoinChatResult(JoinChatStatus.FAILED, err_msg))
         if getattr(chat, "steps", None) is not None:
             # 与旧版 actions 流程保持一致：任务级 retry_count 控制整个工作流重试次数。
             max_workflow_attempts = max(
@@ -747,11 +844,12 @@ class SignerRunnerMixin:
                     execution_status="aborted" if is_account_err else "failed",
                     business_status="failed"
                     if is_account_err
+                    or str(getattr(exc, "failure_code", "")).startswith("join_chat_")
                     else ("unknown" if unknown else "failed"),
                     failure_category="account_unavailable"
                     if is_account_err
                     else (getattr(exc, "failure_code", None) or "target_failed"),
-                    retry_safe=False if is_account_err else not unknown,
+                    retry_safe=not (is_account_err or unknown),
                     error=str(exc),
                     stop_reason=stop_reason if is_account_err else None,
                 )
@@ -1219,17 +1317,20 @@ class SignerRunnerMixin:
                                     pass
                                 if isinstance(c.chat_id, int):
                                     current_chat_ids.append(str(c.chat_id))
+                            # 共享客户端的同一分组只执行首个匹配的处理器。
                             message_handler_ref = self.app.add_handler(
                                 MessageHandler(
                                     self.on_message,
                                     filters.chat(current_chat_ids),
-                                )
+                                ),
+                                group=SIGN_REPLY_HANDLER_GROUP,
                             )
                             edited_handler_ref = self.app.add_handler(
                                 EditedMessageHandler(
                                     self.on_edited_message,
                                     filters.chat(current_chat_ids),
-                                )
+                                ),
+                                group=SIGN_REPLY_HANDLER_GROUP,
                             )
                         now = get_now()
                         now_date_str = str(now.date())
@@ -1354,7 +1455,9 @@ class SignerRunnerMixin:
         msg_text = (
             getattr(message, "text", None) or getattr(message, "caption", None) or ""
         )
-        if msg_text:
+        # 自己发出的消息（outgoing）不是机器人回复，不能覆盖 last_received_text
+        is_outgoing_msg = bool(getattr(message, "outgoing", False))
+        if msg_text and not is_outgoing_msg:
             if message_thread_id is None or has_unthreaded_chat:
                 self.context.last_received_text = str(msg_text)
             if message_thread_id is not None:
@@ -1364,28 +1467,14 @@ class SignerRunnerMixin:
             try:
                 import time
 
-                from tg_signer.core.flow_event_bus import TelegramMessageEvent
+                from tg_signer.core.flow_event_bus import (
+                    TelegramMessageEvent,
+                    snapshot_inline_buttons,
+                    snapshot_text_links,
+                )
 
                 ev_type = "EDITED_MESSAGE" if is_edit else "NEW_MESSAGE"
                 is_outgoing = bool(getattr(message, "outgoing", False))
-                keyboard = (
-                    getattr(
-                        getattr(message, "reply_markup", None), "inline_keyboard", None
-                    )
-                    or []
-                )
-                buttons = tuple(
-                    tuple(
-                        (
-                            getattr(button, "text", "") or "",
-                            str(getattr(button, "callback_data", None) or ""),
-                            str(getattr(button, "url", None) or ""),
-                            str(getattr(button, "web_app", None) or ""),
-                        )
-                        for button in row
-                    )
-                    for row in keyboard
-                )
                 ev = TelegramMessageEvent(
                     is_outgoing=is_outgoing,
                     event_id=f"msg_{message.chat.id}_{message.id}_{'edit' if is_edit else 'new'}",
@@ -1396,9 +1485,10 @@ class SignerRunnerMixin:
                     event_type=ev_type,
                     text=str(msg_text),
                     occurred_at=time.time(),
-                    button_snapshot=buttons,
+                    button_snapshot=snapshot_inline_buttons(message),
+                    text_links=snapshot_text_links(message),
                 )
-                SignerRunnerMixin._track_event_publish(
+                return SignerRunnerMixin._track_event_publish(
                     self, bus.publish(ev, include_legacy_scope=has_unthreaded_chat)
                 )
             except Exception:
@@ -1409,6 +1499,32 @@ class SignerRunnerMixin:
 
     async def on_edited_message(self, client, message: Message):
         await self._on_message(client, message, is_edit=True)
+
+    async def _recover_bot_replies(self, chat_id: int, sent_message_id: int) -> int:
+        replies = []
+        async for message in self.app.get_chat_history(chat_id, limit=10):
+            if message.id <= sent_message_id:
+                break
+            if getattr(message, "outgoing", False):
+                # 同账号从其他客户端发出了新消息，无法判定无引用回复属于哪次指令。
+                return 0
+            sender = getattr(message, "from_user", None)
+            if (
+                getattr(getattr(message, "chat", None), "id", None) == chat_id
+                and getattr(sender, "id", None) == chat_id
+                and getattr(sender, "is_bot", False)
+                and getattr(message, "reply_to_message_id", None)
+                in (None, sent_message_id)
+                and (message.text or message.caption)
+            ):
+                replies.append(message)
+        recovered = 0
+        for message in reversed(replies):
+            publication = await self._on_message(self.app, message)
+            if publication is not None:
+                await publication
+                recovered += 1
+        return recovered
 
     async def _run_durable_pulseflow(
         self,
@@ -1570,7 +1686,9 @@ class SignerRunnerMixin:
 
             bus = TelegramEventBus()
             self._event_bus = bus
-            engine = PulseFlowEngine(event_bus=bus)
+            engine = PulseFlowEngine(
+                event_bus=bus, recover_bot_replies=self._recover_bot_replies
+            )
             last_error: Optional[Exception] = None
             flow_succeeded = False
 
@@ -1625,20 +1743,6 @@ class SignerRunnerMixin:
                         durable_binding = candidate
                 except Exception:
                     durable_binding = None
-                if durable_binding is not None:
-                    from tg_signer.core.flow_checkpoint_adapter import (
-                        graph_has_nested_execution,
-                    )
-
-                    if graph_has_nested_execution(graph):
-                        # 子流程/并行分支复用同一检查点作用域，内部节点会污染
-                        # 顶层 ``next_node_id``，导致恢复误判成功或失败；在支持
-                        # 子图命名空间前回退非持久执行，保持原有语义。
-                        self.log(
-                            "PulseFlow 含子流程/并行节点，本图暂不启用持久检查点，回退非持久执行",
-                            level="WARNING",
-                        )
-                        durable_binding = None
                 try:
                     if durable_binding is not None:
                         flow_res = await self._run_durable_pulseflow(
@@ -1722,12 +1826,20 @@ class SignerRunnerMixin:
                             self.context.topic_last_output[scope_key] = ctx.last_output
                         err_str = str(flow_res.get("error") or "")
                         if (
-                            "等待期间未收到机器人的任何回复消息" not in err_str
-                            and "未收到机器人的任何回复" not in err_str
+                            "等待期间未收到机器人的任何回复消息" in err_str
+                            or "未收到机器人的任何回复" in err_str
                         ):
-                            received_text = ctx.last_output
-                        else:
                             received_text = ""
+                        elif ctx.last_received_text:
+                            # 流程记录了机器人真实回复（含未匹配/按钮回调/稍后重试提示），
+                            # 失败时优先回传给通知，避免只展示超时汇总文本。
+                            received_text = ctx.last_received_text
+                        elif ctx.target_messages:
+                            received_text = str(
+                                getattr(ctx.target_messages[-1], "text", "") or ""
+                            ).strip()
+                        else:
+                            received_text = ctx.last_output
                         if chat.message_thread_id is None:
                             self.context.last_received_text = received_text
                         else:
@@ -1764,6 +1876,8 @@ class SignerRunnerMixin:
                         )
                         if is_non_retryable:
                             last_error.non_retryable = True
+                    if str(failure_code).startswith("join_chat_"):
+                        last_error.failure_code = failure_code
                     if failure_cat:
                         last_error.failure_category = failure_cat
 

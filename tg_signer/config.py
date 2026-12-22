@@ -19,6 +19,7 @@ from pydantic import (
     BaseModel,
     Field,
     ValidationError,
+    conint,
     root_validator,
     validator,
 )
@@ -29,6 +30,7 @@ try:
 except ImportError:  # pragma: no cover - pydantic v1 compatibility
     ConfigDict = None
 
+from tg_signer.flow_delay import normalize_delay_seconds
 from tg_signer.pydantic_compat import IS_V2 as _PYDANTIC_V2
 from tg_signer.pydantic_compat import model_dump as _compat_model_dump
 from tg_signer.pydantic_compat import model_validate as _compat_model_validate
@@ -181,7 +183,8 @@ class SupportAction(int, Enum):
     REPLY_BY_IMAGE_RECOGNITION = 6  # AI image recognition then send text
     CLICK_BUTTON_BY_CALCULATION_PROBLEM = 7  # AI calculation then click button
     KEYWORD_NOTIFY = 8  # Listen for keywords
-    CUSTOM_PLUGIN = 99  # 自定义插件动作（10-98 预留给未来官方通用动作）
+    JOIN_CHAT = 10
+    CUSTOM_PLUGIN = 99  # 自定义插件动作（11-98 预留给未来官方通用动作）
 
     @property
     def desc(self):
@@ -194,6 +197,7 @@ class SupportAction(int, Enum):
             SupportAction.REPLY_BY_IMAGE_RECOGNITION: "AI image recognition then send text",
             SupportAction.CLICK_BUTTON_BY_CALCULATION_PROBLEM: "AI calculation then click button",
             SupportAction.KEYWORD_NOTIFY: "关键词监听",
+            SupportAction.JOIN_CHAT: "加入群组或频道",
             SupportAction.CUSTOM_PLUGIN: "自定义插件",
         }[self]
 
@@ -229,6 +233,59 @@ class SignAction(BaseModel):
         return v
 
 
+def normalize_join_chat_target(value: object) -> Union[str, int]:
+    if isinstance(value, str):
+        value = value.strip()
+        if re.fullmatch(r"-100[0-9]{1,16}", value):
+            value = int(value)
+        elif re.fullmatch(r"@[A-Za-z][A-Za-z0-9_]{0,31}", value):
+            return value
+        else:
+            link = re.fullmatch(
+                r"(?:https?://)?t\.me/(\+[A-Za-z0-9_-]+|joinchat/[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9_]{0,31})/?",
+                value,
+                flags=re.IGNORECASE,
+            )
+            if link:
+                target = link.group(1)
+                if target.startswith("+") or "/" in target:
+                    return "https://t.me/" + target
+                return "@" + target
+    if (
+        type(value) is int
+        and -(2**63) <= value < -100
+        and str(value).startswith("-100")
+    ):
+        return value
+    raise ValueError("加群目标必须为 @用户名、-100 群组 ID 或有效格式的 t.me 链接")
+
+
+JOIN_CHAT_DAILY_LIMIT = 5
+JOIN_CHAT_MIN_INTERVAL_SECONDS = 1
+JOIN_CHAT_MAX_INTERVAL_SECONDS = 60
+
+
+class JoinChatAction(SignAction):
+    action: Literal[SupportAction.JOIN_CHAT] = SupportAction.JOIN_CHAT
+    chat: Union[int, str] = Field(repr=False)
+    daily_limit: Optional[int] = Field(None, ge=1, le=JOIN_CHAT_DAILY_LIMIT)
+    min_interval_seconds: Optional[int] = Field(
+        None, ge=JOIN_CHAT_MIN_INTERVAL_SECONDS, le=JOIN_CHAT_MAX_INTERVAL_SECONDS
+    )
+
+    @validator("daily_limit", "min_interval_seconds", pre=True)
+    def _validate_guardrail_integer(cls, value):
+        if value is not None and type(value) is not int:
+            raise ValueError("加群护栏必须为整数")
+        return value
+
+    @validator("chat", pre=True)
+    def _validate_chat(cls, value):
+        if isinstance(value, str) and ("{{" in value or "{dict:" in value):
+            return value
+        return normalize_join_chat_target(value)
+
+
 class SendTextAction(SignAction):
     action: Literal[SupportAction.SEND_TEXT] = SupportAction.SEND_TEXT
     text: str
@@ -244,6 +301,14 @@ class ClickKeyboardByTextAction(SignAction):
         SupportAction.CLICK_KEYBOARD_BY_TEXT
     )
     text: str
+    match_mode: Optional[Literal["exact"]] = None
+    button_index: Optional[conint(strict=True, ge=0)] = None
+
+    @validator("button_index")
+    def validate_button_index(cls, value, values):
+        if value is not None and values.get("match_mode") != "exact":
+            raise ValueError("button_index requires exact match_mode")
+        return value
 
 
 class ChooseOptionByImageAction(SignAction):
@@ -341,6 +406,7 @@ ActionT: TypeAlias = Union[
     ReplyByImageRecognitionAction,
     ClickButtonByCalculationProblemAction,
     KeywordNotifyAction,
+    JoinChatAction,
     PluginAction,
 ]
 
@@ -370,6 +436,7 @@ class FlowStepConfig(BaseModel):
     run_if: Optional[str] = None
     skip_if: Optional[str] = None
     timeout_seconds: float = 90.0
+    timeout_exact: bool = False
     retry_policy: Dict[str, Any] = Field(default_factory=dict)
     loop_policy: Dict[str, Any] = Field(default_factory=dict)
 
@@ -409,7 +476,11 @@ class FlowStepConfig(BaseModel):
         return v
 
     # 4. Delay 专用
-    delay_seconds: float = 1.0
+    delay_seconds: Union[float, str] = 1.0
+
+    @validator("delay_seconds", pre=True)
+    def _parse_delay_seconds(cls, value):
+        return normalize_delay_seconds(value)
 
     # 5. Extractor 专用
     source_field: str = "prev.output"
@@ -476,7 +547,7 @@ class FlowStepConfig(BaseModel):
 
         elif ntype == FlowNodeType.DELAY:
             d_sec = values.get("delay_seconds")
-            if d_sec is not None and d_sec < 0:
+            if isinstance(d_sec, float) and d_sec < 0:
                 raise WorkflowConfigError(f"步骤 '{step_id}' 延迟秒数必须非负: {d_sec}")
 
         elif ntype == FlowNodeType.CONDITION:
@@ -620,6 +691,7 @@ ACTION_MODEL_MAP: Dict[SupportAction, Type[SignAction]] = {
     SupportAction.REPLY_BY_IMAGE_RECOGNITION: ReplyByImageRecognitionAction,
     SupportAction.CLICK_BUTTON_BY_CALCULATION_PROBLEM: ClickButtonByCalculationProblemAction,
     SupportAction.KEYWORD_NOTIFY: KeywordNotifyAction,
+    SupportAction.JOIN_CHAT: JoinChatAction,
     SupportAction.CUSTOM_PLUGIN: PluginAction,
 }
 
@@ -640,9 +712,22 @@ def action_from_step(step: Union[WorkflowStepConfig, FlowStepConfig]) -> ActionT
         raise WorkflowConfigError(f"步骤 '{step.step_id}' 动作配置无效: {err}") from err
 
 
+class ResolvedTaskTarget(BaseModel):
+    """可选 peer 恢复信息，任务身份始终取 chat_id。"""
+
+    username: Optional[str] = None
+
+    @validator("username")
+    def validate_username(cls, value):
+        if value is not None and not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]{0,31}", value):
+            raise ValueError("invalid Telegram username")
+        return value
+
+
 class SignChatV3(BaseJSONConfig):
     version: ClassVar = 3
     chat_id: int
+    resolved_target: Optional[ResolvedTaskTarget] = None
     name: Optional[str] = None
     delete_after: Optional[int] = None
     actions: Optional[List[ActionT]] = None

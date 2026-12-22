@@ -19,10 +19,10 @@ from tg_signer.compat import (
     InlineKeyboardMarkup,
     Message,
     ReplyKeyboardMarkup,
-    button_text_matches,
     clean_text_for_match,
     collect_clickable_buttons,
     errors,
+    matching_text_buttons,
     parse_click_targets,
 )
 from tg_signer.config import (
@@ -30,6 +30,7 @@ from tg_signer.config import (
     ChooseOptionByImageAction,
     ClickButtonByCalculationProblemAction,
     ClickKeyboardByTextAction,
+    JoinChatAction,
     KeywordNotifyAction,
     PluginAction,
     ReplyByCalculationProblemAction,
@@ -38,6 +39,7 @@ from tg_signer.config import (
     SendTextAction,
     SignChatV3,
 )
+from tg_signer.context_vars import interactive_debug
 from tg_signer.core.client import (
     Client,
     _is_callback_confirmation_unavailable,
@@ -107,27 +109,14 @@ class SignerActionsMixin:
         """Return whether the next click action is already available on this menu."""
         if not isinstance(next_action, ClickKeyboardByTextAction):
             return False
-        target_text = clean_text_for_match(next_action.text)
-        if not target_text or not getattr(message, "reply_markup", None):
-            return False
-
-        reply_markup = message.reply_markup
-        if isinstance(reply_markup, InlineKeyboardMarkup):
-            buttons = (button for row in reply_markup.inline_keyboard for button in row)
-            labels = (getattr(button, "text", "") for button in buttons)
-        elif isinstance(reply_markup, ReplyKeyboardMarkup):
-            labels = (
-                button if isinstance(button, str) else getattr(button, "text", "")
-                for row in reply_markup.keyboard
-                for button in row
-            )
-        else:
-            return False
-
-        return any(
-            label and button_text_matches(target_text, clean_text_for_match(label))
-            for label in labels
+        exact = next_action.match_mode == "exact"
+        matches = matching_text_buttons(
+            message,
+            next_action.text,
+            exact=exact,
+            button_index=next_action.button_index,
         )
+        return len(matches) == 1 if exact else bool(matches)
 
     @staticmethod
     def _can_skip_to_next_click(action: Any, next_action: Any) -> bool:
@@ -147,6 +136,8 @@ class SignerActionsMixin:
         return await self._resolve_semantic_button(message, next_action) is not None
 
     async def _resolve_semantic_button(self, message: Message, action: Any) -> Any:
+        if getattr(action, "match_mode", None) == "exact":
+            return None
         policy = resolve_action_semantic_policy(
             getattr(action, "semantic_button", None)
         )
@@ -228,9 +219,10 @@ class SignerActionsMixin:
             decision = await service.evaluate(
                 req, deadline=time.monotonic() + 10.0, run_id=run_id
             )
-            runtime.record_observation(
-                req, decision, rule_result="unmatched", run_id=run_id
-            )
+            if not interactive_debug.get():
+                runtime.record_observation(
+                    req, decision, rule_result="unmatched", run_id=run_id
+                )
             self.log(f"[JEV 按钮] 判断返回：{semantic_decision_summary(decision)}")
             if not accept_decision(
                 decision,
@@ -254,6 +246,18 @@ class SignerActionsMixin:
                 self.log("[JEV 按钮] 未采纳：菜单已变化或候选无效，继续等待")
             return button
         except Exception as exc:
+            if interactive_debug.get():
+                from tg_signer.core.operation_receipts import (
+                    OperationAttemptState,
+                    current_operation,
+                )
+
+                receipt = current_operation.get()
+                if (
+                    receipt is not None
+                    and receipt.state == OperationAttemptState.ATTEMPTED
+                ):
+                    raise
             self.log(
                 f"[JEV 按钮] 调用异常，继续原流程：{safe_text_preview(exc, 160)}",
                 level="WARNING",
@@ -358,67 +362,59 @@ class SignerActionsMixin:
         before_click=None,
         log_not_found: bool = True,
     ) -> tuple[bool, bool]:
-        target_text = clean_text_for_match(action.text)
+        exact = action.match_mode == "exact"
+        target_text = (
+            action.text.strip() if exact else clean_text_for_match(action.text)
+        )
         if not target_text:
             self.log("点击按钮动作的目标文本为空（清理后无匹配内容）", level="WARNING")
             return False, False
 
-        if reply_markup := message.reply_markup:
-            if isinstance(reply_markup, InlineKeyboardMarkup):
-                flat_buttons = (b for row in reply_markup.inline_keyboard for b in row)
-                for btn in flat_buttons:
-                    if not btn.text:
-                        continue
-                    btn_text_clean = clean_text_for_match(btn.text)
-                    if button_text_matches(target_text, btn_text_clean):
-                        self.context.last_callback_answer = None
-                        self.log(
-                            f"成功匹配到并点击按钮: [{btn.text}] (匹配词: {action.text})"
-                        )
-                        if before_click:
-                            await before_click()
-                        return await self._click_inline_button(message, btn), True
-                # Match semantics without clicking, then execute only after validation.
-                target_btn = await self._resolve_semantic_button(message, action)
-                if target_btn is not None:
-                    if before_click:
-                        await before_click()
-                    return await self._click_inline_button(message, target_btn), True
-                if log_not_found:
-                    self.log(
-                        f"Target button '{action.text}' not found in inline keyboard.",
-                        level="WARNING",
-                    )
-            elif isinstance(reply_markup, ReplyKeyboardMarkup):
-                for row in reply_markup.keyboard:
-                    for btn in row:
-                        btn_text = (
-                            btn if isinstance(btn, str) else getattr(btn, "text", "")
-                        )
-                        if not btn_text:
-                            continue
-                        btn_text_clean = clean_text_for_match(btn_text)
-                        if button_text_matches(target_text, btn_text_clean):
-                            self.log(
-                                f"成功匹配并发送回复键盘文本: [{btn_text}] (匹配词: {action.text})"
-                            )
-                            kwargs = {}
-                            if message_thread_id is not None:
-                                kwargs["message_thread_id"] = message_thread_id
-                            if before_click:
-                                await before_click()
-                            async with simulate_typing_action(
-                                getattr(self, "app", None), message.chat.id, btn_text
-                            ):
-                                await self.send_message(
-                                    message.chat.id, btn_text, **kwargs
-                                )
-                            return True, True
-                if log_not_found:
-                    self.log(
-                        f"Target button '{action.text}' not found in reply keyboard.",
-                        level="WARNING",
-                    )
+        matches = matching_text_buttons(
+            message, action.text, exact=exact, button_index=action.button_index
+        )
+        if exact and len(matches) > 1:
+            self.log(f"当前键盘有多个同名按钮 [{action.text}]", level="WARNING")
+            return False, False
+        if matches:
+            kind, button, label = matches[0]
+            if kind == "inline":
+                self.context.last_callback_answer = None
+                self.log(f"成功匹配到并点击按钮: [{label}] (匹配词: {action.text})")
+                if before_click:
+                    await before_click()
+                return await self._click_inline_button(message, button), True
+
+            self.log(f"成功匹配并发送回复键盘文本: [{label}] (匹配词: {action.text})")
+            kwargs = {}
+            if message_thread_id is not None:
+                kwargs["message_thread_id"] = message_thread_id
+            if before_click:
+                await before_click()
+            async with simulate_typing_action(
+                getattr(self, "app", None), message.chat.id, label
+            ):
+                await self.send_message(message.chat.id, label, **kwargs)
+            return True, True
+
+        reply_markup = message.reply_markup
+        if isinstance(reply_markup, InlineKeyboardMarkup) and not exact:
+            # Match semantics without clicking, then execute only after validation.
+            target_btn = await self._resolve_semantic_button(message, action)
+            if target_btn is not None:
+                if before_click:
+                    await before_click()
+                return await self._click_inline_button(message, target_btn), True
+        if log_not_found and isinstance(
+            reply_markup, (InlineKeyboardMarkup, ReplyKeyboardMarkup)
+        ):
+            kind = (
+                "inline" if isinstance(reply_markup, InlineKeyboardMarkup) else "reply"
+            )
+            self.log(
+                f"Target button '{action.text}' not found in {kind} keyboard.",
+                level="WARNING",
+            )
         return False, False
 
     async def _click_keyboard_by_text(
@@ -460,6 +456,10 @@ class SignerActionsMixin:
         )
         _start = time.monotonic()
         try:
+            if interactive_debug.get():
+                from tg_signer.core.operation_receipts import mark_operation_attempted
+
+                mark_operation_attempted()
             result = await ai_call()
         except Exception as exc:
             _elapsed = (time.monotonic() - _start) * 1000
@@ -1229,6 +1229,13 @@ class SignerActionsMixin:
         *,
         next_action: Optional[ActionT] = None,
     ):
+        if isinstance(action, JoinChatAction):
+            from tg_signer.core.join_chat import execute_join_chat
+
+            return await execute_join_chat(self, action)
+        context = getattr(self, "context", None)
+        if context is not None:
+            context.last_callback_answer = None
         self._jev_unavailable_logged = False
         self._jev_button_cache = {}
         if timeout is None:
@@ -1402,7 +1409,6 @@ class SignerActionsMixin:
                 return True
             else:
                 timeout = eff_timeout
-        self.context.last_callback_answer = None
         start = time.perf_counter()
         last_message = None
         try:
@@ -1760,7 +1766,6 @@ class SignerActionsMixin:
             )
         finally:
             self.context.waiting_message = None
-            self.context.last_callback_answer = None
 
     async def request_callback_answer(
         self,

@@ -867,28 +867,47 @@ class PluginContext:
 
         target = bot_peer or self.chat_id
         resolved = await self.app.resolve_peer(target)
+        if not isinstance(resolved, raw.types.InputPeerUser):
+            raise ValueError("打开 Web App 需要指定机器人的私聊")
+        bot = raw.types.InputUser(
+            user_id=resolved.user_id, access_hash=resolved.access_hash
+        )
+
+        if from_bot_menu and not url:
+            bot_details = await self.app.invoke(raw.functions.users.GetFullUser(id=bot))
+            bot_info = bot_details.full_user.bot_info
+            menu_button = bot_info.menu_button if bot_info is not None else None
+            if (
+                not isinstance(menu_button, raw.types.BotMenuButton)
+                or not menu_button.url
+            ):
+                raise ValueError("机器人未配置带 URL 的 Web App 菜单按钮")
+            url = menu_button.url
+
         raw_res = await self.app.invoke(
             raw.functions.messages.RequestWebView(
                 peer=resolved,
-                bot=resolved,
+                bot=bot,
                 platform=platform,
                 from_bot_menu=from_bot_menu,
                 url=url,
                 start_param=start_param,
-                theme_params=theme_params,
+                theme_params=(
+                    raw.types.DataJSON(data=json.dumps(theme_params))
+                    if theme_params is not None
+                    else None
+                ),
             )
         )
         raw_url = getattr(raw_res, "url", "")
         query_id = getattr(raw_res, "query_id", None)
-        fragment = raw_url.split("#", 1)[1] if "#" in raw_url else ""
+        fragment = raw_url.partition("#")[2]
         init_data_raw = ""
-        if "tgWebAppData=" in fragment:
-            data_part = fragment.split("tgWebAppData=", 1)[1]
-            if "&tgWebAppVersion=" in data_part:
-                data_part = data_part.split("&tgWebAppVersion=", 1)[0]
-            elif "&" in data_part:
-                data_part = data_part.split("&", 1)[0]
-            init_data_raw = urllib.parse.unquote(data_part)
+        for parameter in fragment.split("&"):
+            name, separator, value = parameter.partition("=")
+            if separator and name == "tgWebAppData":
+                init_data_raw = urllib.parse.unquote(value)
+                break
         init_data_params = dict(urllib.parse.parse_qsl(init_data_raw))
         return {
             "url": raw_url,

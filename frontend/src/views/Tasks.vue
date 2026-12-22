@@ -22,7 +22,7 @@ import TaskLogsModal from '../components/tasks/TaskLogsModal.vue'
 import CloneTaskModal from '../components/tasks/CloneTaskModal.vue'
 import SharedTaskTemplatesModal from '../components/tasks/SharedTaskTemplatesModal.vue'
 import TaskListCard from '../components/tasks/TaskListCard.vue'
-import TaskListToolbar from '../components/tasks/TaskListToolbar.vue'
+import TaskListToolbar, { type TaskSortBy } from '../components/tasks/TaskListToolbar.vue'
 import FilterEmptyState from '../components/FilterEmptyState.vue'
 import PageRetry from '../components/PageRetry.vue'
 import { devLog } from '../lib/devLog'
@@ -96,6 +96,8 @@ const pickTemplate = (templateId: string) => {
   handleCreateFromTemplate(templateId)
 }
 const selectedTag = ref('')
+const sortBy = ref<TaskSortBy>('default')
+const failedOnly = ref(false)
 const allTags = computed(() => {
   const set = new Set<string>()
   for (const t of tasks.value) {
@@ -107,19 +109,46 @@ const allTags = computed(() => {
   return Array.from(set).sort()
 })
 
-const filteredTasks = computed(() =>
-  filterTasksByModeAndQuery(tasks.value, modeFilter.value, searchQuery.value, selectedTag.value),
-)
-/** 视觉呈现优先把「需要注意（异常/失败）」与「运行中」排在前列，不改动源数据与筛选逻辑 */
+const isTaskAttention = (task: TaskUiItem) => {
+  const props = runCardProps(task)
+  return props.hasInvalidAccount || task.lastRunSuccess === false
+}
+
+const failedCount = computed(() => tasks.value.filter((t) => isTaskAttention(t)).length)
+
+const filteredTasks = computed(() => {
+  const base = filterTasksByModeAndQuery(tasks.value, modeFilter.value, searchQuery.value, selectedTag.value)
+  return failedOnly.value ? base.filter((t) => isTaskAttention(t)) : base
+})
+
 const sortedFilteredTasks = computed(() => {
+  const list = [...filteredTasks.value]
+  if (sortBy.value === 'name') {
+    return list.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
+  }
+  if (sortBy.value === 'recent') {
+    const ts = (t: TaskUiItem) => {
+      const raw = t.raw.last_run?.time || ''
+      const parsed = raw ? Date.parse(raw) : 0
+      return Number.isNaN(parsed) ? 0 : parsed
+    }
+    return list.sort((a, b) => ts(b) - ts(a))
+  }
   const rank = (task: TaskUiItem) => {
     const props = runCardProps(task)
+    if (sortBy.value === 'failed_first') {
+      if (task.lastRunSuccess === false) return 0
+      if (props.hasInvalidAccount) return 1
+      if (props.taskActiveRun && isRunInProgress(props.taskActiveRun)) return 2
+      if (task.enabled) return 3
+      return 4
+    }
     if (props.hasInvalidAccount || task.lastRunSuccess === false) return 0
     if (props.taskActiveRun && isRunInProgress(props.taskActiveRun)) return 1
     if (task.enabled) return 2
     return 3
   }
-  return [...filteredTasks.value].sort((a, b) => rank(a) - rank(b))
+  return list.sort((a, b) => rank(a) - rank(b))
 })
 const listenTaskCount = computed(() => tasks.value.filter((t) => t.isListenMode).length)
 const allSelected = computed(() => filteredTasks.value.length > 0 && filteredTasks.value.every((t) => selectedTaskIds.value.has(t.id)))
@@ -142,9 +171,9 @@ const toggleSelectAll = () => {
   }
 }
 
-/** 是否有激活中的列表筛选（搜索 / 模式 / 账号深链） */
+/** 是否有激活中的列表筛选（搜索 / 模式 / 账号深链 / 仅看异常） */
 const hasListFilters = computed(() =>
-  hasActiveListFilters(searchQuery.value, modeFilter.value, accountFilter.value, selectedTag.value),
+  failedOnly.value || hasActiveListFilters(searchQuery.value, modeFilter.value, accountFilter.value, selectedTag.value),
 )
 
 const loadAllAccounts = async () => {
@@ -294,11 +323,12 @@ const clearAccountFilter = () => {
   router.push({ name: 'tasks', query: nextQuery })
 }
 
-/** 清除搜索、模式筛选与账号深链（与 chip / 空态「清除筛选」一致） */
+/** 清除搜索、模式筛选、异常筛选与账号深链（与 chip / 空态「清除筛选」一致） */
 const clearListFilters = () => {
   searchQuery.value = ''
   modeFilter.value = 'all'
   selectedTag.value = ''
+  failedOnly.value = false
   if (accountFilter.value) clearAccountFilter()
 }
 
@@ -321,6 +351,13 @@ const applyRouteQueryFilters = () => {
   const taskQ = (route.query.task as string | undefined)?.trim()
   if (taskQ) {
     searchQuery.value = taskQ
+  }
+  const action = (route.query.action as string | undefined)?.trim()
+  if (action === 'new') {
+    const nextQuery = { ...route.query }
+    delete nextQuery.action
+    void router.replace({ name: 'tasks', query: nextQuery })
+    openAddBlank()
   }
 }
 
@@ -368,7 +405,7 @@ onMounted(async () => {
   void loadAccountStatusMap()
 })
 
-watch(() => route.query.task, () => applyRouteQueryFilters())
+watch(() => [route.query.task, route.query.action] as const, () => applyRouteQueryFilters())
 watch(
   () => [route.query.tab, route.query.task, tasks.value.length] as const,
   () => applyLogsDeepLink(),
@@ -401,6 +438,19 @@ const openLogs = (task: TaskUiItem, tab: 'history' | 'hits' | null = null, accou
   logsTask.value = task
   logsInitialTab.value = tab
   showLogsModal.value = true
+}
+const handleEditFromLogs = (task: TaskUiItem) => {
+  closeLogsModal()
+  openEdit(task)
+}
+
+const handleRerunFromLogs = (task: TaskUiItem) => {
+  const acc = logsRunAccount.value || resolveTaskAccountName(task)
+  if (acc) {
+    void doRun(task, acc)
+  } else {
+    handleRun(task)
+  }
 }
 </script>
 
@@ -489,6 +539,9 @@ const openLogs = (task: TaskUiItem, tab: 'history' | 'hits' | null = null, accou
       v-model:search-query="searchQuery"
       v-model:mode-filter="modeFilter"
       v-model:selected-tag="selectedTag"
+      v-model:sort-by="sortBy"
+      v-model:failed-only="failedOnly"
+      :failed-count="failedCount"
       :all-tags="allTags"
       :all-selected="allSelected"
       :selected-count="selectedCount"
@@ -580,6 +633,9 @@ const openLogs = (task: TaskUiItem, tab: 'history' | 'hits' | null = null, accou
       :all-accounts="allAccounts"
       :initial-tab="logsInitialTab"
       @close="closeLogsModal"
+      @rerun="handleRerunFromLogs"
+      @cancel-run="handleCancelRun"
+      @edit="handleEditFromLogs"
     />
 
     <CloneTaskModal

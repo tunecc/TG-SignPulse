@@ -13,9 +13,11 @@ import random
 import re
 from typing import Any, Optional
 
+from tg_signer.compat import ChatType
 from tg_signer.config import (
     ACTION_MODEL_MAP,
     ClickKeyboardByTextAction,
+    JoinChatAction,
     PluginAction,
     SendTextAction,
     SignChatV3,
@@ -26,13 +28,24 @@ from tg_signer.core.flow_context import ScopedFlowContext
 from tg_signer.core.flow_models import (
     BaseFlowNode,
     ExecutionGraph,
+    FlowSignal,
     NodeStatus,
     StepOutcome,
 )
+from tg_signer.core.join_chat import JoinChatError, JoinChatResult, JoinChatStatus
 from tg_signer.core.template import (
     render_template,
     render_template_recursive,
 )
+
+_GRAPH_ACTION_TYPES = {
+    **{action.name: action for action in SupportAction},
+    **{str(action.value): action for action in SupportAction},
+    "CLICK_KEYBOARD": SupportAction.CLICK_KEYBOARD_BY_TEXT,
+    "CLICK_BUTTON_BY_CALCULATION": SupportAction.CLICK_BUTTON_BY_CALCULATION_PROBLEM,
+    "REPLY_BY_CALCULATION": SupportAction.REPLY_BY_CALCULATION_PROBLEM,
+    "PLUGIN": SupportAction.CUSTOM_PLUGIN,
+}
 
 
 def _copy_action_with(action: Any, **updates: Any) -> Any:
@@ -56,10 +69,13 @@ class TelegramNodeExecutor:
         chat: SignChatV3,
         graph: Optional[ExecutionGraph] = None,
         compat_bridge: Optional[FlowCompatibilityBridge] = None,
+        *,
+        allow_retries: bool = True,
     ):
         self.runner = runner
         self.chat = chat
         self.compat = compat_bridge or FlowCompatibilityBridge(runner, chat, graph)
+        self._allow_retries = allow_retries
         self._executed_action_count: int = 0
         self._runner_state_lock = asyncio.Lock()
 
@@ -109,21 +125,18 @@ class TelegramNodeExecutor:
             raw_act = node.metadata.get("raw_action")
 
         raw_type = getattr(node, "action_type", "")
-        support_act = None
-        if isinstance(raw_type, SupportAction):
-            support_act = raw_type
-        else:
-            act_type_str = str(raw_type or "").lower()
-            if act_type_str in ("send_text", "1"):
-                support_act = SupportAction.SEND_TEXT
-            elif act_type_str in ("click_keyboard", "click_keyboard_by_text", "2"):
-                support_act = SupportAction.CLICK_KEYBOARD_BY_TEXT
-            elif act_type_str in ("custom_plugin", "plugin", "99"):
-                support_act = SupportAction.CUSTOM_PLUGIN
-
         params = dict(getattr(node, "params", {}) or {})
         if isinstance(raw_act, dict):
             params.update(raw_act)
+
+        if isinstance(raw_type, SupportAction):
+            support_act = raw_type
+        else:
+            name = str(raw_type).strip().upper()
+            support_act = _GRAPH_ACTION_TYPES.get(name)
+            # Older handwritten IR used "2" for clicking with a text parameter.
+            if name == "2" and "text" in params and "dice" not in params:
+                support_act = SupportAction.CLICK_KEYBOARD_BY_TEXT
 
         if (
             hasattr(node, "terminal_policy")
@@ -142,7 +155,10 @@ class TelegramNodeExecutor:
                 node.metadata["raw_action"] = inst
                 return inst
             except Exception:
-                pass
+                if support_act == SupportAction.JOIN_CHAT:
+                    raise JoinChatError(
+                        JoinChatResult(JoinChatStatus.FAILED, "加群目标配置无效")
+                    ) from None
 
         return raw_act or params
 
@@ -203,9 +219,11 @@ class TelegramNodeExecutor:
             token = current_operation.set(receipt)
             try:
                 result = await self._call_unlocked(node, context)
+                if join_status := result.details.get("join_status"):
+                    receipt.evidence["join_status"] = join_status
                 if receipt.state == OperationAttemptState.ATTEMPTED:
                     context.mark_operation_confirmed(
-                        receipt.operation_id, {"node_id": node.id}
+                        receipt.operation_id, {"node_id": node.id, **receipt.evidence}
                     )
                 return result
             except asyncio.CancelledError:
@@ -285,10 +303,20 @@ class TelegramNodeExecutor:
             rendered_text = render_template(raw_act.text, tmpl_ctx)
             if rendered_text != raw_act.text:
                 exec_action = _copy_action_with(raw_act, text=rendered_text)
-        elif isinstance(raw_act, ClickKeyboardByTextAction):
+        elif (
+            isinstance(raw_act, ClickKeyboardByTextAction)
+            and raw_act.match_mode != "exact"
+        ):
             rendered_text = render_template(raw_act.text, tmpl_ctx)
             if rendered_text != raw_act.text:
                 exec_action = _copy_action_with(raw_act, text=rendered_text)
+        elif isinstance(raw_act, JoinChatAction) and isinstance(raw_act.chat, str):
+            exec_action = _copy_action_with(
+                raw_act,
+                chat=render_template(
+                    raw_act.chat, tmpl_ctx, expand_inserted_macros=False
+                ),
+            )
         elif isinstance(raw_act, PluginAction):
             rendered_params = render_template_recursive(raw_act.params, tmpl_ctx)
             exec_action = _copy_action_with(raw_act, params=rendered_params)
@@ -393,6 +421,7 @@ class TelegramNodeExecutor:
             runner_context = getattr(self.runner, "context", None)
             if runner_context is not None:
                 runner_context._action_already_satisfied = False
+            context.system.pop("last_private_text_send", None)
             context.system["last_action_started_at"] = _t.time()
             next_action = self.compat.resolve_next_action(node)
             step_timeout = getattr(node, "timeout_seconds", None)
@@ -402,6 +431,18 @@ class TelegramNodeExecutor:
                 step_timeout=step_timeout,
                 next_action=next_action,
             )
+            if isinstance(res, JoinChatResult):
+                joined = res.status == JoinChatStatus.JOINED
+                self._log(res.text, level="INFO" if joined else "WARNING")
+                return StepOutcome(
+                    node_id=node.id,
+                    status=NodeStatus.SUCCESS if joined else NodeStatus.FAILED,
+                    signal=FlowSignal.PROCEED if joined else FlowSignal.HALT_FAIL,
+                    error=None if joined else JoinChatError(res),
+                    output_text=res.text,
+                    updates_last_output=joined,
+                    details={"join_status": res.status.value},
+                )
             already_satisfied = (
                 runner_context is not None
                 and getattr(runner_context, "_action_already_satisfied", False) is True
@@ -414,6 +455,16 @@ class TelegramNodeExecutor:
                 if msg_id:
                     context.system["last_sent_message_id"] = msg_id
                     context.system["last_message_id"] = msg_id
+                    sent_chat = getattr(res, "chat", None)
+                    if isinstance(exec_action, SendTextAction) and getattr(
+                        sent_chat, "type", None
+                    ) in {ChatType.BOT, ChatType.PRIVATE}:
+                        # 简短发送回执中的机器人会话也可能标记为 PRIVATE。
+                        context.system["last_private_text_send"] = [
+                            node.id,
+                            sent_chat.id,
+                            msg_id,
+                        ]
                 handled_id = getattr(runner_context, "last_handled_message_id", None)
                 if handled_id:
                     context.system["last_handled_message_id"] = handled_id
@@ -472,8 +523,11 @@ class TelegramNodeExecutor:
                 status=NodeStatus.SUCCESS,
                 matched_terminal=matched_term,
                 output_text=output_text,
+                callback_answer=self.compat.get_last_callback_answer(),
             )
         except Exception as exc:
+            if not self._allow_retries or isinstance(exec_action, JoinChatAction):
+                raise
             from tg_signer.core.operation_receipts import (
                 OperationAttemptState,
                 current_operation,

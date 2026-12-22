@@ -278,6 +278,39 @@ async def test_delay_node_native_execution():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("delay_seconds", [200, 300])
+async def test_formal_flow_executes_exported_fixed_delay_within_budget(
+    monkeypatch, delay_seconds
+):
+    from backend.services.debug_actions import export_actions, normalize_actions
+    from tg_signer.config import SignChatV3
+
+    actions = normalize_actions([{"action": "DELAY", "delay_seconds": delay_seconds}])
+    exported = export_actions(123, actions)
+    graph = ExecutionGraph.compile(SignChatV3(chat_id=123, **exported))
+    sleep = AsyncMock()
+    executor = AsyncMock()
+    original_wait_for = asyncio.wait_for
+
+    async def enforce_delay_budget(awaitable, timeout):
+        if timeout <= delay_seconds:
+            awaitable.close()
+            raise asyncio.TimeoutError
+        return await original_wait_for(awaitable, timeout=timeout)
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    monkeypatch.setattr(asyncio, "wait_for", enforce_delay_budget)
+    ctx = ScopedFlowContext()
+
+    result = await PulseFlowEngine().run(graph, ctx, executor)
+
+    assert result["status"] == "success"
+    assert ctx.step_outcomes["step_0"].status == NodeStatus.SUCCESS
+    sleep.assert_awaited_once_with(delay_seconds)
+    executor.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_wait_event_node_with_event_bus():
     bus = TelegramEventBus(buffer_size=10, buffer_ttl_seconds=300)
     # 发布消息到总线
@@ -1167,3 +1200,46 @@ async def test_pulseflow_cutover_and_classic_emergency_override(monkeypatch):
         await signer.sign_a_chat(malformed_chat)
 
     assert any("[EMERGENCY_OVERRIDE]" in str(log) for log in critical_logs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("node_type", [SubflowNode, ParallelNode])
+async def test_parent_timeout_cannot_retry_attempted_child_operation(node_type):
+    from tg_signer.core.operation_receipts import (
+        current_operation,
+        mark_operation_attempted,
+    )
+
+    branch = ExecutionGraph(entry_node_id="send", nodes={"send": ActionNode(id="send")})
+    children = (
+        {"branches": [branch]}
+        if node_type is ParallelNode
+        else {"subflow_graph": branch}
+    )
+    top = node_type(
+        id="parent",
+        timeout_seconds=0.2,
+        retry_policy=RetryPolicy(max_attempts=3, backoff_seconds=0),
+        on_failure_node_id=TERMINAL_COMPLETE_ID,
+        **children,
+    )
+    graph = ExecutionGraph(entry_node_id="parent", nodes={"parent": top})
+    ctx = ScopedFlowContext()
+
+    async def send(node, scope):
+        receipt = scope.begin_operation(node.id, node.id, 1, "telegram")
+        token = current_operation.set(receipt)
+        try:
+            mark_operation_attempted()
+            await asyncio.Event().wait()
+        finally:
+            current_operation.reset(token)
+
+    executor = AsyncMock(side_effect=send)
+    result = await PulseFlowEngine().run(graph, ctx, executor)
+
+    executor.assert_awaited_once()
+    assert result["status"] == "failed"
+    assert result["business_status"] == "unknown"
+    assert result["failure_code"] == "operation_unknown"
+    assert ctx.step_outcomes["parent"].status == NodeStatus.TIMEOUT

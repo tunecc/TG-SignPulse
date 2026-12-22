@@ -1,12 +1,9 @@
 import { describe, it, expect, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
+import i18n from '../i18n'
 import AccountImpactModal from '../components/accounts/AccountImpactModal.vue'
 import { previewAccountChange, applyAccountChange, type AccountChangePlan } from '../lib/api/accounts'
 import { request } from '../lib/api/core'
-
-vi.mock('../composables/useI18n', () => ({
-  useI18n: () => ({ t: (key: string) => key }),
-}))
 
 vi.mock('../lib/api/core', () => ({
   request: vi.fn(), requestBlob: vi.fn(), requestFormData: vi.fn(), fetchWithAuth: vi.fn(),
@@ -26,17 +23,20 @@ describe('account lifecycle impact', () => {
   it('shows resources, retained history and rollback warning before confirmation', async () => {
     const wrapper = mount(AccountImpactModal, {
       props: { isOpen: true, plan, loading: false },
-      global: { stubs: { Modal: { template: '<section><slot /></section>' } } },
+      global: {
+        plugins: [i18n],
+        stubs: { Modal: { template: '<section><slot /><slot name="footer" /></section>' } },
+      },
     })
     expect(wrapper.text()).toContain('daily')
     expect(wrapper.text()).toContain('sign-alice-daily')
     expect(wrapper.text()).toContain('alice/daily')
-    expect(wrapper.text()).toContain('Retain / 保留')
+    expect(wrapper.text()).toContain(i18n.global.t('accounts.impactHistoryRetain'))
     expect(wrapper.text()).toContain('shared (retained)')
     expect(wrapper.text()).toContain('Session removal requires login again.')
     // 删除操作不应显示重命名专用的迁移说明
-    expect(wrapper.text()).not.toContain('editAccount.impactMigrationNote')
-    expect(wrapper.text()).not.toContain('editAccount.impactRunningNote')
+    expect(wrapper.text()).not.toContain(i18n.global.t('editAccount.impactMigrationNote'))
+    expect(wrapper.text()).not.toContain(i18n.global.t('editAccount.impactRunningNote'))
     expect(wrapper.emitted('apply')).toBeUndefined()
     await wrapper.findAll('button')[1]!.trigger('click')
     expect(wrapper.emitted('apply')).toHaveLength(1)
@@ -61,9 +61,12 @@ describe('account lifecycle impact', () => {
     const renamePlan: AccountChangePlan = { ...plan, operation: 'rename', new_name: 'bob' }
     const wrapper = mount(AccountImpactModal, {
       props: { isOpen: true, plan: renamePlan, loading: false },
-      global: { stubs: { Modal: { template: '<section><slot /></section>' } } },
+      global: {
+        plugins: [i18n],
+        stubs: { Modal: { template: '<section><slot /></section>' } },
+      },
     })
-    expect(wrapper.text()).toContain('editAccount.impactMigrationNote')
-    expect(wrapper.text()).toContain('editAccount.impactRunningNote')
+    expect(wrapper.text()).toContain(i18n.global.t('editAccount.impactMigrationNote'))
+    expect(wrapper.text()).toContain(i18n.global.t('editAccount.impactRunningNote'))
   })
 })

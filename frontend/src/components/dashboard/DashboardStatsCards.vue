@@ -40,15 +40,15 @@ const router = useRouter()
     </div>
     <button
       type="button"
-      class="text-xs font-medium px-3 py-1.5 rounded-[var(--sp-radius-sm)] bg-[var(--sp-danger)] hover:opacity-90 text-white transition-opacity cursor-pointer shrink-0"
-      @click="router.push({ name: 'settings' })"
+      class="text-xs font-medium px-3 py-1.5 rounded-[var(--sp-radius-sm)] bg-[var(--sp-danger)] hover:opacity-90 text-[var(--sp-accent-fg)] transition-opacity cursor-pointer shrink-0"
+      @click="router.push({ name: 'settings', query: { section: 'jev' } })"
     >
       {{ t('dashboard.jevCheckSettings') }}
     </button>
   </div>
 
   <!-- 标志性遥测状态条：一体化高密度仪表栏（替代四个孤立 KPI 卡片） -->
-  <div class="sp-telemetry-strip grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 divide-x divide-[var(--sp-border)]">
+  <div class="sp-telemetry-strip grid grid-cols-2 lg:grid-cols-4 gap-px !bg-[var(--sp-border)]">
     <button
       v-for="stat in stats"
       :key="stat.key"
@@ -61,11 +61,15 @@ const router = useRouter()
           : stat.key === 'dashboard.recentSuccess' ? 'var(--sp-success)'
           : 'var(--sp-danger)'
       }"
-      @click="router.push({
-        name: stat.key === 'dashboard.totalTasks' ? 'tasks'
-          : stat.key === 'dashboard.activeAccounts' ? 'accounts'
-          : 'logs'
-      })"
+      @click="router.push(
+        stat.key === 'dashboard.totalTasks'
+          ? { name: 'tasks' }
+          : stat.key === 'dashboard.activeAccounts'
+            ? { name: 'accounts' }
+            : stat.key === 'dashboard.recentSuccess'
+              ? { name: 'logs', query: { status: 'success' } }
+              : { name: 'logs', query: { status: 'error' } }
+      )"
     >
       <div class="flex items-center justify-between gap-2">
         <span class="ui-section-label font-mono">{{ t(stat.key) }}</span>

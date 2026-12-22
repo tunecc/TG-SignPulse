@@ -184,6 +184,7 @@ class FlowCompatibilityBridge:
         ctx = self.runner_context
         if ctx is not None:
             try:
+                ctx.last_callback_answer = None
                 thread_id = getattr(self.chat, "message_thread_id", None)
                 if thread_id is not None:
                     ctx.topic_last_output[(self.chat.chat_id, thread_id)] = ""
@@ -345,7 +346,8 @@ class FlowCompatibilityBridge:
             # step 是 legacy 别名，数据源仍然只有 scoped steps。
             "step": step_aliases,
             "prev_output": flow_context.last_output or "",
-            "prev": {"output": flow_context.last_output or ""},
+            "prev": scope_dict.get("prev")
+            or {"output": flow_context.last_output or ""},
             "last_message": last_received,
         }
         user_ctx = result.setdefault("user", {})

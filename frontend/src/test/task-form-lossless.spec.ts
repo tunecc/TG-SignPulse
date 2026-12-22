@@ -3,6 +3,8 @@ import { defineComponent } from 'vue'
 import { mount, flushPromises } from '@vue/test-utils'
 import { buildTaskMetadataPatch, buildTargetFlowPatch } from '../lib/task-form-payload'
 import type { SignTask } from '../lib/api'
+import type { FlowStep, TaskActionItem } from '../lib/types'
+import { buildJoinChatFlowGraph } from '../lib/task-join-chat-flow'
 import TaskForm from '../components/tasks/TaskForm.vue'
 import EditTaskModal from '../components/tasks/EditTaskModal.vue'
 
@@ -26,6 +28,159 @@ const original = {
     { chat_id: 2, name: 'two', action_interval: 19, steps: [{ id: 'entry', type: 'send_message' }], initial_step_id: 'entry', flow_graph: { version: 1, nodes: [] }, extra: 'keep' },
   ],
 } as unknown as SignTask
+
+const BasicSectionStub = defineComponent({
+  name: 'TaskFormBasicSection',
+  props: { selectedAccounts: { type: Array, default: () => [] } },
+  emits: ['update:selectedAccounts'],
+  setup(props, { emit, expose }) {
+    expose({ validate: () => true, syncTagsFromInput: () => undefined })
+    const removeAccountB = () => {
+      emit('update:selectedAccounts', props.selectedAccounts.filter(account => account !== 'b'))
+    }
+    return { removeAccountB }
+  },
+  template: '<button data-testid="remove-account-b" @click="removeAccountB">Remove B</button>',
+})
+
+const TargetSectionStub = defineComponent({
+  name: 'TaskFormTargetSection',
+  props: {
+    startActionMode: String,
+    targetChats: { type: Array, default: () => [] },
+    activeChatIndex: Number,
+  },
+  emits: ['add-target', 'apply-start-command', 'confirm-target', 'select-chat', 'update:selectedAccount', 'update:createMode'],
+  template: `
+    <div>
+      <span data-testid="start-action-mode">{{ startActionMode }}</span>
+      <button data-testid="add-target" @click="$emit('add-target')">Add target</button>
+      <button data-testid="apply-start" @click="$emit('apply-start-command', '/start REF-xxx')">Apply</button>
+      <button data-testid="split-targets" @click="$emit('update:createMode', 'split')">Split</button>
+    </div>
+  `,
+})
+
+const ActionsSectionStub = defineComponent({
+  name: 'TaskFormActionsSection',
+  props: { actions: { type: Array, required: true } },
+  emits: ['remove'],
+  template: `
+    <div>
+      <input v-for="(action, index) in actions" :key="action.id" :data-testid="'action-' + index" v-model="action.value" />
+      <button data-testid="remove-action" @click="$emit('remove', 0)">Remove action</button>
+      <button data-testid="make-non-text" @click="actions[0].type = 'click_text_button'">Make non-text</button>
+    </div>
+  `,
+})
+
+const taskFormStubs = {
+  TaskFormBasicSection: BasicSectionStub,
+  TaskFormTargetSection: TargetSectionStub,
+  TaskFormActionsSection: ActionsSectionStub,
+  TaskFormAdvancedSection: true,
+  TaskScheduleFields: true,
+  CustomSelect: true,
+  MultiSelect: true,
+}
+
+const mountNewTaskForm = async () => {
+  api.listAccounts.mockResolvedValueOnce({ accounts: [{ name: 'a' }, { name: 'b' }] })
+  const wrapper = mount(TaskForm, { global: { stubs: taskFormStubs } })
+  await flushPromises()
+  return wrapper
+}
+
+describe('direct target start commands in new multi-target forms', () => {
+  it('replaces an existing send-text action for every target in the shared action sequence', async () => {
+    const wrapper = await mountNewTaskForm()
+    await wrapper.get('[data-testid="action-0"]').setValue('/daily-checkin')
+    await wrapper.get('[data-testid="add-target"]').trigger('click')
+    expect(wrapper.get('[data-testid="start-action-mode"]').text()).toBe('replace')
+    await wrapper.get('[data-testid="apply-start"]').trigger('click')
+    expect(wrapper.get('[data-testid="action-0"]').element).toHaveProperty('value', '/start REF-xxx')
+    wrapper.unmount()
+  })
+
+  it('fills an empty send-text action when multiple targets share the action sequence', async () => {
+    const wrapper = await mountNewTaskForm()
+    await wrapper.get('[data-testid="add-target"]').trigger('click')
+    expect(wrapper.get('[data-testid="start-action-mode"]').text()).toBe('fill')
+    await wrapper.get('[data-testid="apply-start"]').trigger('click')
+    expect(wrapper.get('[data-testid="action-0"]').element).toHaveProperty('value', '/start REF-xxx')
+    wrapper.unmount()
+  })
+
+  it.each([
+    ['an empty sequence', 'remove-action', 0],
+    ['a sequence without text actions', 'make-non-text', 1],
+  ])('adds a send-text action to %s in split mode', async (_scenario, setupControl, index) => {
+    const wrapper = await mountNewTaskForm()
+    await wrapper.get('[data-testid="split-targets"]').trigger('click')
+    expect(wrapper.vm.createMode).toBe('split')
+    await wrapper.get(`[data-testid="${setupControl}"]`).trigger('click')
+    await wrapper.get('[data-testid="add-target"]').trigger('click')
+    expect(wrapper.get('[data-testid="start-action-mode"]').text()).toBe('add')
+    await wrapper.get('[data-testid="apply-start"]').trigger('click')
+    expect(wrapper.findAll('[data-testid^="action-"]')).toHaveLength(index + 1)
+    expect(wrapper.get(`[data-testid="action-${index}"]`).element).toHaveProperty('value', '/start REF-xxx')
+    wrapper.unmount()
+  })
+})
+
+describe('任务编辑器测试运行入口', () => {
+  it.each([
+    [{}, undefined, false],
+    [{ run_if: { variable: 'allowed' } }, undefined, true],
+    [{ next_step_id: 'COMPLETE' }, undefined, true],
+    [{}, 'join', true],
+  ] as const)('只为线性动作及配套的回复等待开放测试运行 %#', async (patch, initial, disabled) => {
+    const steps: FlowStep[] = [
+      { step_id: 'send', action_type: 'SEND_TEXT', next_step_id: 'wait', params: { text: '/start' }, ...patch },
+      { step_id: 'wait', node_type: 'wait_event', next_step_id: 'join', action_node_id: 'send' },
+      { step_id: 'join', action_type: 'JOIN_CHAT', next_step_id: 'COMPLETE', params: { chat: '@Group' } },
+    ]
+    const wrapper = mount(TaskForm, {
+      props: { initialTask: {
+        ...original, chats: [{ chat_id: 1, name: 'Bot', action_interval: 0, steps, initial_step_id: initial }],
+      }, lockTaskName: true },
+      global: { stubs: { ...taskFormStubs, TaskDebugPanel: true } },
+    })
+    await flushPromises()
+    const entry = wrapper.findAll('button').find(button => button.text() === 'taskDebug.title')!
+    expect(entry.attributes('disabled') !== undefined).toBe(disabled)
+    if (!disabled) {
+      await entry.trigger('click')
+      expect(wrapper.find('task-debug-panel-stub').exists()).toBe(true)
+    }
+    wrapper.unmount()
+  })
+
+  it('调试保存时阻止外层编辑弹窗关闭与提交', async () => {
+    const form = defineComponent({
+      emits: ['debug-saving'],
+      template: `<button data-testid="begin-debug-save" @click="$emit('debug-saving', true)">Save debug flow</button>`,
+    })
+    const modal = defineComponent({
+      props: { busy: Boolean },
+      emits: ['close', 'shortcut-submit'],
+      template: '<div><slot /><slot name="footer" /></div>',
+    })
+    const wrapper = mount(EditTaskModal, {
+      props: { isOpen: true, task: original },
+      global: { stubs: { TaskForm: form, Modal: modal } },
+    })
+    await wrapper.get('[data-testid="begin-debug-save"]').trigger('click')
+    expect(wrapper.getComponent(modal).props('busy')).toBe(true)
+    expect(wrapper.get('button.ui-btn-primary').attributes('disabled')).toBeDefined()
+    wrapper.getComponent(modal).vm.$emit('close')
+    wrapper.getComponent(modal).vm.$emit('shortcut-submit')
+    await flushPromises()
+    expect(wrapper.emitted('close')).toBeUndefined()
+    expect(api.updateSignTask).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+})
 
 describe('lossless task updates', () => {
   it('only masks metadata that changed, preserving raw per-target configurations', () => {
@@ -79,6 +234,93 @@ describe('lossless task updates', () => {
     await flushPromises()
     expect(wrapper.vm.buildMetadataPatch()).toEqual({ revision: 'rev1', field_mask: [] })
     expect(wrapper.vm.buildUpdatePatch()).toEqual({ revision: 'rev1', field_mask: [] })
+    wrapper.unmount()
+  })
+
+  it('round-trips a resolved shared target and writes the start command only to its text action', async () => {
+    api.listAccounts.mockResolvedValueOnce({ accounts: [{ name: 'a' }, { name: 'b' }] })
+    const shared: SignTask = {
+      ...original,
+      account_names: ['a', 'b'],
+      chats: [{
+        chat_id: 123,
+        name: 'Example',
+        source_account: 'a',
+        resolved_target: { username: 'ExampleBot' },
+        action_interval: 1,
+        actions: [{ action: 1, text: '/existing' }, { action: 3, text: 'Check in' }],
+      }, original.chats[1]],
+    }
+    const wrapper = mount(TaskForm, {
+      props: { initialTask: shared, lockTaskName: true },
+      global: { stubs: { CustomSelect: true, MultiSelect: true, TaskFormTargetSection: true, TaskFormActionsSection: true } },
+    })
+    await flushPromises()
+    expect(wrapper.vm.buildUpdatePatch().field_mask).toEqual([])
+
+    const targets = wrapper.findComponent({ name: 'TaskFormTargetSection' })
+    targets.vm.$emit('update:selectedAccount', 'b')
+    expect(wrapper.vm.validateForSubmit()).toBe(false)
+    expect(wrapper.vm.validationSection).toBe('task-section-target')
+    targets.vm.$emit('confirm-target', { id: 456, title: 'Second Bot', type: 'bot', username: 'SecondBot' })
+    expect(wrapper.vm.buildUpdatePatch().chats?.[0]?.actions).toEqual(shared.chats[0]?.actions)
+    targets.vm.$emit('apply-start-command', '/start REF-xxx')
+    await flushPromises()
+
+    const patch = wrapper.vm.buildUpdatePatch()
+    expect(patch.chats?.[0]).toMatchObject({
+      chat_id: 456,
+      source_account: 'b',
+      resolved_target: { username: 'SecondBot' },
+      actions: [{ action: 1, text: '/start REF-xxx' }, { action: 3, text: 'Check in' }],
+    })
+    expect(patch.chats?.[1]).toEqual(original.chats[1])
+    wrapper.unmount()
+  })
+
+  it('requires reconfirmation when any resolved target loses its source account', async () => {
+    api.listAccounts.mockResolvedValueOnce({ accounts: [{ name: 'a' }, { name: 'b' }] })
+    const shared: SignTask = {
+      ...original,
+      account_names: ['a', 'b'],
+      chats: [
+        { chat_id: 123, name: 'Bot A', source_account: 'a', resolved_target: { username: 'BotA' }, actions: [{ action: 1, text: '/start a' }] },
+        { chat_id: 456, name: 'Bot B', source_account: 'b', resolved_target: { username: 'BotB' }, actions: [{ action: 1, text: '/start b' }] },
+      ],
+    } as unknown as SignTask
+    const wrapper = mount(TaskForm, {
+      props: { initialTask: shared, lockTaskName: true },
+      global: { stubs: taskFormStubs },
+    })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="remove-account-b"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.vm.validateForSubmit()).toBe(false)
+    expect(wrapper.vm.validationSection).toBe('task-section-target')
+    await flushPromises()
+    const targets = wrapper.findComponent(TargetSectionStub)
+    expect(targets.props('activeChatIndex')).toBe(1)
+    targets.vm.$emit('confirm-target', { id: 456, title: 'Bot B', type: 'bot', username: 'BotB' })
+    expect(wrapper.vm.validateForSubmit()).toBe(true)
+    expect(wrapper.vm.buildUpdatePatch().chats?.map(chat => chat.source_account)).toEqual(['a', 'a'])
+    wrapper.unmount()
+  })
+
+  it('requires confirmation from the replacement source for a target chosen from the chat list', async () => {
+    const wrapper = await mountNewTaskForm()
+    const targets = wrapper.findComponent(TargetSectionStub)
+    targets.vm.$emit('update:selectedAccount', 'b')
+    targets.vm.$emit('select-chat', { id: 456, title: 'List chat', type: 'group' })
+    expect(wrapper.vm.validateForSubmit()).toBe(true)
+
+    await wrapper.get('[data-testid="remove-account-b"]').trigger('click')
+    expect(wrapper.vm.validateForSubmit()).toBe(false)
+    expect(wrapper.vm.validationSection).toBe('task-section-target')
+
+    targets.vm.$emit('confirm-target', { id: 456, title: 'List chat', type: 'group' })
+    expect(wrapper.vm.validateForSubmit()).toBe(true)
+    expect(wrapper.vm.buildPayload().chats[0]).toMatchObject({ chat_id: 456, source_account: 'a' })
     wrapper.unmount()
   })
 
@@ -140,6 +382,41 @@ describe('lossless task updates', () => {
     await flushPromises()
     expect(wrapper.findComponent({ name: 'TaskFormActionsSection' }).exists()).toBe(true)
     expect(wrapper.find('[data-testid="preserved-flow-summary"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it.each(['2-4', '2e0-4e0', '+2_0- ٣e+1'])('preserves consecutive and trailing range delays for %s', async (range) => {
+    const steps: FlowStep[] = [
+      { step_id: 'start', node_type: 'action', action_type: 'SEND_TEXT', params: { text: '/start' }, next_step_id: 'delay1' },
+      { step_id: 'delay1', node_type: 'delay', delay_seconds: '5-7', next_step_id: 'delay2' },
+      { step_id: 'delay2', node_type: 'delay', delay_seconds: range, next_step_id: 'status' },
+      { step_id: 'status', node_type: 'action', action_type: 'SEND_TEXT', params: { text: '/status' }, next_step_id: 'finish' },
+      { step_id: 'finish', node_type: 'action', action_type: 'SEND_TEXT', params: { text: '/finish', delay: '1-2' }, next_step_id: 'tail' },
+      { step_id: 'tail', node_type: 'delay', delay_seconds: range, next_step_id: 'COMPLETE' },
+    ]
+    const task = { ...original, chats: [{ chat_id: 1, name: 'bot', action_interval: 1, steps }] }
+    const wrapper = mount(TaskForm, {
+      props: { initialTask: task, lockTaskName: true },
+      global: { stubs: taskFormStubs },
+    })
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid^="action-"]').map(input => (input.element as HTMLInputElement).value))
+      .toEqual(['/start', '5-7', range, '/status', '1-2', '/finish', range])
+
+    await wrapper.get('[data-testid="action-0"]').setValue('/restart')
+    const saved = wrapper.vm.buildUpdatePatch().chats?.[0]
+    expect(saved?.actions).toBeUndefined()
+    expect(saved?.steps?.map(({ node_type, params, delay_seconds }) => ({ node_type, params, delay_seconds }))).toEqual([
+      { node_type: 'action', params: { text: '/restart' } },
+      { node_type: 'delay', delay_seconds: '5-7' },
+      { node_type: 'delay', delay_seconds: range },
+      { node_type: 'action', params: { text: '/status' } },
+      { node_type: 'action', params: { text: '/finish', delay: '1-2' } },
+      { node_type: 'delay', delay_seconds: range },
+    ])
+    const savedSteps = saved!.steps!
+    expect(savedSteps.map(step => step.next_step_id))
+      .toEqual([...savedSteps.slice(1).map(step => step.step_id), 'COMPLETE'])
     wrapper.unmount()
   })
 
@@ -328,4 +605,91 @@ describe('lossless task updates', () => {
 
     wrapper.unmount()
   })
+})
+
+it('blocks invalid JOIN_CHAT drafts and saves the corrected action without changing other targets', async () => {
+  const joinTask = {
+    ...original,
+    chats: [
+      { chat_id: 1, name: 'one', actions: [{ action: 10, chat: '@group_name' }] },
+      original.chats[1]!,
+    ],
+  } as SignTask
+  const wrapper = mount(TaskForm, {
+    props: { initialTask: joinTask, lockTaskName: true },
+    global: { stubs: { CustomSelect: true, MultiSelect: true, TaskFormTargetSection: true, TaskFormListenSection: true, TaskFormActionsSection: true } },
+  })
+  await flushPromises()
+  const actions = wrapper.getComponent({ name: 'TaskFormActionsSection' }).props('actions') as { value: string, dailyLimit?: number }[]
+  actions[0]!.value = 'https://elsewhere.test/private'
+  expect(wrapper.vm.validateForSubmit()).toBe(false)
+  actions[0]!.value = 't.me/+example'
+  actions[0]!.dailyLimit = 6
+  expect(wrapper.vm.validateForSubmit()).toBe(false)
+  actions[0]!.dailyLimit = 2
+  expect(wrapper.vm.validateForSubmit()).toBe(true)
+  const updated = wrapper.vm.buildUpdatePatch()
+  expect(updated.chats?.[0]?.actions).toEqual([{ action: 10, chat: 't.me/+example', daily_limit: 2 }])
+  expect(updated.chats?.[1]).toEqual(joinTask.chats[1])
+  wrapper.unmount()
+})
+
+it('validates JOIN_CHAT in non-active targets before switching to listener mode', async () => {
+  const joinTask = {
+    ...original,
+    chats: [
+      { chat_id: 1, name: 'one', action_interval: 1, actions: [{ action: 1, text: '/checkin' }] },
+      { chat_id: 2, name: 'two', action_interval: 1, actions: [{ action: 10, chat: '@group_name' }] },
+    ],
+  } as unknown as SignTask
+  const wrapper = mount(TaskForm, {
+    props: { initialTask: joinTask, lockTaskName: true },
+    global: { stubs: { CustomSelect: true, MultiSelect: true, TaskFormTargetSection: true, TaskFormListenSection: true, TaskFormActionsSection: true } },
+  })
+  await flushPromises()
+  expect(wrapper.vm.validateForSubmit()).toBe(true)
+
+  wrapper.findComponent({ name: 'TaskFormBasicSection' }).vm.$emit('update:scheduleMode', 'listen')
+  await flushPromises()
+  expect(wrapper.vm.validateForSubmit()).toBe(false)
+  expect(wrapper.vm.validationSection).toBe('task-section-flow')
+  wrapper.unmount()
+})
+
+it('reopens generated automatic joins and saves edits without touching a hand-written graph', async () => {
+  const auto: TaskActionItem = {
+    id: 1, type: 'join_chat', value: '', aiPrompt: '',
+    joinReply: { enabled: true, command: '/join', senderId: '456', source: 'linksAndButtons' },
+  }
+  const graph = buildJoinChatFlowGraph([auto])!
+  const { actions: _actions, ...firstChat } = original.chats[0]
+  const task: SignTask = { ...original, chats: [{ ...firstChat, flow_graph: graph }, original.chats[1]] }
+  const wrapper = mount(TaskForm, {
+    props: { initialTask: task, lockTaskName: true },
+    global: { stubs: { CustomSelect: true, MultiSelect: true, TaskFormTargetSection: true, TaskFormListenSection: true, TaskFormActionsSection: true } },
+  })
+  await flushPromises()
+  expect(wrapper.find('[data-testid="preserved-flow-summary"]').exists()).toBe(false)
+  expect(wrapper.vm.buildUpdatePatch()).toEqual({ revision: 'rev1', field_mask: [] })
+  const items = wrapper.getComponent({ name: 'TaskFormActionsSection' }).props('actions') as TaskActionItem[]
+  expect(items[0].joinReply).toEqual(auto.joinReply)
+  items[0].joinReply!.command = ''
+  expect(wrapper.vm.validateForSubmit()).toBe(false)
+  items[0].joinReply!.command = '/groups'
+  expect(wrapper.vm.validateForSubmit()).toBe(true)
+  expect(wrapper.vm.buildUpdatePatch().chats).toEqual([
+    { ...firstChat, flow_graph: buildJoinChatFlowGraph(items) },
+    original.chats[1],
+  ])
+
+  items[0].joinReply!.enabled = false
+  items[0].value = '@manual_group'
+  expect(wrapper.vm.buildUpdatePatch().chats).toEqual([
+    { ...firstChat, actions: [{ action: 10, chat: '@manual_group' }] },
+    original.chats[1],
+  ])
+  items[0].joinReply!.enabled = true
+  items[0].joinReply!.command = '/join'
+  expect(wrapper.vm.buildUpdatePatch()).toEqual({ revision: 'rev1', field_mask: [] })
+  wrapper.unmount()
 })

@@ -18,6 +18,7 @@ from urllib import parse
 from pydantic import BaseModel
 
 from tg_signer.atomic_io import write_text_atomic
+from tg_signer.context_vars import interactive_debug
 
 try:
     from pydantic import ConfigDict
@@ -36,6 +37,7 @@ from tg_signer.compat import (  # noqa: E402
     Message,
     ReplyKeyboardMarkup,
     _raise_pyrogram_import_error,
+    errors,
     is_valid_session_string,
     raw,
     session_check_failure,
@@ -158,6 +160,10 @@ def count_connected_clients_by_account(
 # Keyed by account name. Use asyncio locks to serialize start/stop operations
 # so multiple coroutines in the same process can safely share one Client.
 _CLIENT_REFS: defaultdict[str, int] = defaultdict(int)
+
+# 旧客户端在缓存中被替换后，其异步关闭任务按缓存键暂存；新客户端开始
+# 连接前会等待同键的回收任务，避免同一 SQLite session 文件被新旧连接同时占用。
+_PENDING_CLIENT_RETIRES: dict[str, set[asyncio.Task]] = {}
 
 
 def _resolve_loop(
@@ -420,9 +426,15 @@ class Client(BaseClient):
         logger.info("从本地文件加载 session_string。")
         return content
 
+    async def connect(self, *args, **kwargs):
+        # 若同键旧连接正在被替换回收，先等待其关闭会话存储再建立新连接。
+        await _await_pending_client_retires(self.key)
+        return await super().connect(*args, **kwargs)
+
     async def __aenter__(self):
         lock = get_client_lock(self.key)
         async with lock:
+            await _await_pending_client_retires(self.key)
             _CLIENT_REFS[self.key] += 1
             if _CLIENT_REFS[self.key] == 1:
                 # 内存模式没有任何可用 session_string 时，空库 connect() 同样返回 False。
@@ -449,13 +461,18 @@ class Client(BaseClient):
                                     raise ConnectionError(
                                         "Session invalid: unauthorized"
                                     )
-                                get_runtime_context().telemetry.increment(
-                                    RuntimeCounter.TELEGRAM_CONNECTS
-                                )
+                                if not interactive_debug.get():
+                                    get_runtime_context().telemetry.increment(
+                                        RuntimeCounter.TELEGRAM_CONNECTS
+                                    )
 
                             try:
                                 self.me = await self.get_me()
                             except Exception as e:
+                                if interactive_debug.get() and isinstance(
+                                    e, errors.Flood
+                                ):
+                                    raise
                                 # 阻止交互式登录，并把会话失效与瞬态/解析故障区分开：
                                 # 后者若标记为 Session invalid，上层会误判为需要重新登录
                                 raise session_check_failure(e) from e
@@ -527,7 +544,7 @@ class Client(BaseClient):
                             except Exception:
                                 pass
                     raise exc
-            elif self.is_connected:
+            elif self.is_connected and not interactive_debug.get():
                 get_runtime_context().telemetry.increment(
                     RuntimeCounter.TELEGRAM_REUSES
                 )
@@ -543,9 +560,10 @@ class Client(BaseClient):
                     await _safe_close_client(self, timeout=5.0)
                 except Exception:
                     pass
-                # Remove from cache when no longer in use to prevent memory growth
-                _CLIENT_INSTANCES.pop(self.key, None)
-                _CLIENT_REFS.pop(self.key, None)
+                finally:
+                    # 关闭被取消时，存储可能已关闭，但连接标记仍为 True。
+                    _CLIENT_INSTANCES.pop(self.key, None)
+                    _CLIENT_REFS.pop(self.key, None)
                 # 锁保留在字典中：若在此处弹出，退出与下一次进入将持有不同锁对象，
                 # 并发 __aenter__ 会在 stop() 尚未完成时新建锁并 connect()，破坏互斥。
                 # 锁按账号 key 常驻，数量有界且开销极小。
@@ -762,6 +780,55 @@ async def _safe_close_client(client, timeout: float = 5.0) -> None:
             pass
 
 
+def _schedule_client_retire(client: Any, key: str) -> None:
+    """异步关闭被替换的共享客户端，避免已建立的连接与会话存储泄漏。"""
+    if not getattr(client, "is_connected", False):
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        logger.warning("无运行中的事件循环，无法回收旧 Telegram 客户端: key=%s", key)
+        return
+    if loop.is_closed():
+        logger.warning("事件循环已关闭，无法回收旧 Telegram 客户端: key=%s", key)
+        return
+
+    task = loop.create_task(_safe_close_client(client, timeout=5.0))
+    pending = _PENDING_CLIENT_RETIRES.setdefault(key, set())
+    pending.add(task)
+
+    def _cleanup(completed: asyncio.Task) -> None:
+        tasks = _PENDING_CLIENT_RETIRES.get(key)
+        if tasks is not None:
+            tasks.discard(completed)
+            if not tasks:
+                _PENDING_CLIENT_RETIRES.pop(key, None)
+        if completed.cancelled():
+            return
+        exc = completed.exception()
+        if exc is not None:
+            logger.warning("回收旧 Telegram 客户端失败: key=%s, error=%s", key, exc)
+
+    task.add_done_callback(_cleanup)
+
+
+async def _await_pending_client_retires(key: str) -> None:
+    """等待同缓存键旧客户端完成回收，保证新连接不会争用同一会话文件。"""
+    tasks = list(_PENDING_CLIENT_RETIRES.get(key, ()))
+    if not tasks:
+        return
+    loop = asyncio.get_running_loop()
+    for task in tasks:
+        if task.done() or task.get_loop() is not loop:
+            continue
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+
+
 async def close_cached_clients() -> None:
     """关闭已缓存会话及其存储句柄，供维护操作在替换数据前调用。"""
     for key, client in list(_CLIENT_INSTANCES.items()):
@@ -823,21 +890,36 @@ def get_client(
         device_changed = any(
             getattr(existing, k, None) != v for k, v in extra_device_kwargs.items()
         )
+        updates_mode_changed = (
+            requested_no_updates is not None
+            and existing_no_updates is not None
+            and requested_no_updates != existing_no_updates
+        )
 
-        if (
-            (
-                (
-                    requested_no_updates is not None
-                    and existing_no_updates is not None
-                    and requested_no_updates != existing_no_updates
-                )
-                or device_changed
-            )
-            and refs <= 0
-            and not getattr(existing, "is_connected", False)
-        ):
+        if updates_mode_changed and not device_changed and refs <= 0:
+            # 仅 connect 过、尚未 initialize 的客户端还没启动更新分发器，
+            # 原地切换开关即可复用既有连接，也避免账号预检/保活遗留的
+            # no_updates=True 连接导致后续签到任务收不到机器人回复。
+            if getattr(existing, "is_connected", False) and not getattr(
+                existing, "is_initialized", False
+            ):
+                try:
+                    existing.no_updates = requested_no_updates
+                    existing._tg_signpulse_no_updates = requested_no_updates
+                    return existing
+                except Exception:
+                    logger.debug("原地切换客户端更新模式失败，改为重建", exc_info=True)
+
+        if (updates_mode_changed or device_changed) and refs <= 0:
             _CLIENT_INSTANCES.pop(key, None)
+            _schedule_client_retire(existing, key)
         else:
+            if updates_mode_changed:
+                logger.debug(
+                    "客户端更新模式与本次请求不一致，但仍有活跃引用，继续复用: key=%s, requested_no_updates=%s",
+                    key,
+                    requested_no_updates,
+                )
             return existing
 
     client = Client(

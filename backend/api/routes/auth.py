@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from datetime import timedelta
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from pydantic import BaseModel
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from backend.core import auth as auth_core
@@ -24,10 +26,17 @@ from backend.core.rate_limit import (
     get_rate_limiter,
 )
 from backend.core.security import verify_password
+from backend.core.totp import (
+    TotpSecretError,
+    consume_recovery_code,
+    decrypt_totp_secret,
+    migrate_legacy_totp_secret,
+)
 from backend.models.login_log import LoginLog
 from backend.models.user import User
 from backend.schemas.auth import (
     LoginRequest,
+    PasskeyStatusResponse,
     TokenResponse,
     TOTPRequiredResponse,
     UserOut,
@@ -65,9 +74,58 @@ def _append_login_log(
             )
         )
         db.commit()
+    except SQLAlchemyError as exc:
+        logger.warning("登录日志持久化失败: %s", type(exc).__name__)
+        db.rollback()
     except Exception as exc:
         db.rollback()
         logger.warning("登录日志持久化失败: %s", exc)
+
+
+def _queue_login_notification(
+    background_tasks: BackgroundTasks, request: Request, username: str
+) -> None:
+    try:
+        from backend.services.config import get_config_service
+        from backend.services.push_notifications import send_login_notification
+
+        ip_address = _resolve_request_ip(request)
+        settings = get_config_service().get_global_settings()
+        background_tasks.add_task(
+            send_login_notification,
+            settings,
+            username=username,
+            ip_address=ip_address,
+        )
+    except Exception as exc:
+        logger.warning("登录通知入队失败: %s", exc)
+
+
+_TOTP_DIGITS_RE = re.compile(r"\d{6}")
+
+
+def _verify_login_second_factor(db: Session, user: User, code: str) -> bool:
+    """校验登录二步验证：支持 6 位 TOTP 或一次性恢复码。"""
+    try:
+        secret = decrypt_totp_secret(user.totp_secret)
+    except TotpSecretError:
+        logger.warning("TOTP 密钥解密失败，按验证失败处理 user_id=%s", user.id)
+        return False
+    if not secret:
+        return False
+
+    totp_candidate = code.strip().replace(" ", "")
+    if _TOTP_DIGITS_RE.fullmatch(totp_candidate):
+        if not verify_totp(secret, totp_candidate):
+            return False
+        # 旧版明文密钥仅在成功校验后迁移，失败不影响本次登录
+        migrate_legacy_totp_secret(db, user, secret)
+        return True
+
+    if consume_recovery_code(db, user.id, code):
+        migrate_legacy_totp_secret(db, user, secret)
+        return True
+    return False
 
 
 class ResetTOTPRequest(BaseModel):
@@ -131,6 +189,7 @@ def login(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid username or password",
         )
+    token_epoch = int(user.token_epoch or 1)
     if user.totp_secret:
         totp_code = (payload.totp_code or "").strip()
         if not totp_code:
@@ -138,7 +197,7 @@ def login(
             # 不记为登录失败日志，也不应消除此前错误验证码的防爆破计数
             rate_limiter.discard_latest_attempt("auth.login", login_key)
             return TOTPRequiredResponse()
-        if not verify_totp(user.totp_secret, totp_code):
+        if not _verify_login_second_factor(db, user, totp_code):
             _append_login_log(
                 db,
                 username=user.username,
@@ -154,22 +213,9 @@ def login(
     access_token = create_access_token(
         data={"sub": user.username},
         expires_delta=timedelta(hours=get_settings().access_token_expire_hours),
-        token_epoch=int(user.token_epoch or 1),
+        token_epoch=token_epoch,
     )
-    try:
-        from backend.services.config import get_config_service
-        from backend.services.push_notifications import send_login_notification
-
-        ip_address = _resolve_request_ip(request)
-        settings = get_config_service().get_global_settings()
-        background_tasks.add_task(
-            send_login_notification,
-            settings,
-            username=user.username,
-            ip_address=ip_address,
-        )
-    except Exception as exc:
-        logger.warning("登录通知入队失败: %s", exc)
+    _queue_login_notification(background_tasks, request, user.username)
     _append_login_log(
         db,
         username=user.username,
@@ -178,6 +224,11 @@ def login(
         detail="LOGIN_SUCCESS",
     )
     return TokenResponse(access_token=access_token)
+
+
+@router.get("/passkey/status", response_model=PasskeyStatusResponse)
+def get_passkey_status() -> PasskeyStatusResponse:
+    return PasskeyStatusResponse(enabled=get_settings().passkey.enabled)
 
 
 @router.get("/me", response_model=UserOut)
@@ -246,6 +297,7 @@ def reset_totp(
 
     had_totp_enabled = bool(user.totp_secret)
     user.totp_secret = None
+    user.totp_recovery_codes = None
     revoke_user_tokens(db, user)
     db.commit()
     try:

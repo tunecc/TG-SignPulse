@@ -4,7 +4,7 @@
 
 | 变量 | 默认值 | 必须 | 说明 |
 |------|--------|------|------|
-| `APP_SECRET_KEY` | 自动生成并落盘 | ✅ 生产必设 | 面板 JWT 密钥 |
+| `APP_SECRET_KEY` | 自动生成并落盘 | ✅ 生产必设 | 面板 JWT 签名及敏感设置、TOTP 密钥加密 |
 | `ADMIN_PASSWORD` | 随机生成 | ✅ 建议设置 | 首次启动时 `admin` 的初始密码 |
 | `APP_CORS_ALLOW_ORIGINS` | `http://127.0.0.1:3000,http://localhost:3000` | | 允许访问后端 API 的前端来源（逗号分隔） |
 | `APP_DATA_DIR` | `/data` | | 数据目录 |
@@ -28,7 +28,45 @@
 | `APP_ACCESS_TOKEN_EXPIRE_HOURS` | `12` | | JWT Token 过期时间（小时） |
 | `APP_TOTP_VALID_WINDOW` | `1` | | 面板 2FA 时间窗口容差（0=仅当前30s） |
 | `ENABLE_API_DOCS` | `false` | | 启用 Swagger UI 与 OpenAPI 规范端点（`/docs`、`/redoc`、`/openapi.json`）；默认关闭以加固生产安全 |
+| `APP_MAX_REQUEST_BODY_BYTES` | `4194304`（4 MiB） | | 单次 HTTP 请求体上限（字节，钳制在 1 KiB ~ 1 GiB）。超限返回 413 JSON（含 `request_id`）；`/api/ops/backup/import` 豁免，会话导入与插件上传按各自业务上限放行 |
+| `APP_TRUST_PROXY_HEADERS` | 未设置 | | 设为 `1`/`true`/`yes`/`on` 时信任 `X-Forwarded-Proto` 判断 HTTPS 并下发 HSTS；仅部署在可信反向代理后可开启，纯 HTTP 自托管保持关闭 |
 | `WEB_CONCURRENCY` | `1` | | Web Worker 进程数。TG-SignPulse 采用单写进程原子文件模型，生产环境请务必保持为 `1` |
+
+### Passkey
+
+Passkey（通行密钥）是可选的面板登录方式，默认关闭。生产环境启用时，请使用固定域名和浏览器信任的 HTTPS 证书。纯局域网 HTTP 部署保持 `APP_PASSKEY_ENABLED=0`。本地开发可使用 `http://localhost`。
+
+将下面的域名替换为面板实际使用的域名，将变量设在服务运行环境中，然后重启服务。使用仓库的 Docker Compose 配置时，将变量加入 `app` 服务的 `environment`。
+
+```text
+APP_PASSKEY_ENABLED=1
+APP_PASSKEY_RP_ID=sign.example.com
+APP_PASSKEY_ORIGINS=https://sign.example.com
+WEB_CONCURRENCY=1
+```
+
+`GET /api/auth/passkey/status` 无需登录，返回 HTTP 200 和 `{"enabled": true}` 或 `{"enabled": false}`。关闭功能时，其他 Passkey 端点返回 HTTP 404。
+
+| 变量 | 默认值 | 说明 |
+|------|--------|------|
+| `APP_PASSKEY_ENABLED` | `0` | 设置为 `1` 启用 Passkey |
+| `APP_PASSKEY_POLICY` | `optional` | 当前只支持可选策略，用户可继续选择密码登录 |
+| `APP_PASSKEY_RP_ID` | 空 | 启用时必填。填写小写注册域名或其子域名，例如 `sign.example.com`。本地开发可用 `localhost` |
+| `APP_PASSKEY_ORIGINS` | 空 | 启用时必填。填写浏览器实际访问的来源，多个来源以逗号分隔，例如 `https://sign.example.com` |
+| `APP_PASSKEY_RP_NAME` | `TG-SignPulse` | 身份验证器显示的服务名称 |
+| `APP_PASSKEY_CHALLENGE_TTL_SECONDS` | `120` | 服务端一次性挑战有效期，建议设为 60 至 180 秒 |
+| `APP_PASSKEY_TIMEOUT_MS` | `60000` | 请求浏览器完成操作的超时，单位为毫秒 |
+| `APP_PASSKEY_MAX_PER_USER` | `10` | 每个用户可注册的 Passkey 数量上限 |
+
+RP ID 和来源主机名需要是注册域名或其子域名。服务启动时使用依赖内置的 Public Suffix List 快照离线校验，拒绝 `co.uk`、`com.cn`、`github.io` 等公共后缀。每个来源须精确填写为 `scheme://host[:port]`，主机名须等于 RP ID 或是同一注册域内的子域名。例如 `https://sign.example.co.uk` 可以使用 `example.co.uk` 或 `sign.example.co.uk` 作为 RP ID。RP ID 中不能有裸 IP、协议、端口、路径或通配符，来源中的默认端口应省略。开发示例为 `APP_PASSKEY_RP_ID=localhost` 和 `APP_PASSKEY_ORIGINS=http://localhost:5173`。WebAuthn 来源来自显式配置，跨域访问还需按部署配置 `APP_CORS_ALLOW_ORIGINS`。启用后，配置缺失或无效会阻止服务启动。
+
+启用后，在支持 WebAuthn 的浏览器中打开面板。首次使用时先用密码登录，在「个人中心 → 通行密钥」中添加通行密钥，按提示使用设备解锁方式、安全密钥或支持通行密钥的密码管理器完成验证。以后可在登录页选择「使用通行密钥登录」，完成设备验证后直接登录面板，无需再输入 TOTP 验证码。也可继续使用密码及已配置的 TOTP 或恢复码登录。
+
+添加和撤销均需复核当前密码。已启用 TOTP 的用户还需输入验证码或一次性恢复码。同一个验证码在 2 分钟内不可重复使用，若刚用该验证码登录，请等验证器刷新出新码或使用未用过的恢复码。用恢复码通过注册复核时，该码已被消费，即使随后取消浏览器提示也需使用新码重试。撤销通行密钥会使该用户的所有现有面板令牌失效，面板会要求重新登录。
+
+挑战保存在服务进程内。启用时请保持单个 Web Worker，进程重启后需重新开始注册或登录。
+
+如果设备丢失，可用密码和适用的 TOTP 或恢复码登录，撤销旧通行密钥并补注册。管理员可在使用同一数据库配置的服务环境中执行 `python -m scripts.reset_user_passkeys <username>`，删除该用户的全部通行密钥并吊销现有面板令牌。服务进程会按数据库中更新后的令牌世代号拒绝旧注册挑战。旧挑战提交后即被消费，未提交的挑战按有效期过期。Docker Compose 中可执行 `docker compose exec --user app app python -m scripts.reset_user_passkeys <username>`。
 
 ### 时区管理
 
@@ -134,6 +172,7 @@ environment:
 | `.admin_bootstrap_password` | 初始管理员密码（自动生成时写入） |
 | `.global_settings.json` | 全局设置（面板「系统设置」保存） |
 | `.openai_config.json` | AI 配置（面板「AI 设置」保存） |
+| `.rate_limit_blocks.json` | 限流活动封锁记录（0600 权限，自动恢复与清理） |
 | `.telegram_api.json` | Telegram API 配置 |
 | `.signer/.jev_config.json` | JEV 语义接口配置（位于工作目录 `.signer/` 下） |
 
@@ -146,15 +185,17 @@ environment:
   "sign_interval": 1,
   "log_retention_days": 3,
   "data_dir": "/data",
-  "global_proxy": "socks5://user:pass@host:port",
+  "global_proxy": "<Fernet加密的密文>",
   "telegram_bot_notify_enabled": true,
   "telegram_bot_login_notify_enabled": true,
   "telegram_bot_task_failure_enabled": true,
-  "telegram_bot_token": "123456:ABC-DEF...",
+  "telegram_bot_token": "<Fernet加密的密文>",
   "telegram_bot_chat_id": "123456789",
   "telegram_bot_message_thread_id": null
 }
 ```
+
+> ⚠️ `telegram_bot_token`、`webdav_password`、通知 Webhook 与推送密钥（`wecom_webhook_url` / `feishu_webhook_url` / `dingtalk_webhook_url` / `discord_webhook_url` / `server_chan_send_key` / `bark_url`）、`custom_url` 与 `global_proxy` 会以 `fernet:` 密文落盘，面板读写时自动加解密；首次读取旧版明文设置文件会自动原子迁移为密文（权限 `0600`）。备份归档中同样保存密文，恢复时需保持 `APP_SECRET_KEY` 一致；密钥不匹配或密文损坏时，相关字段按未配置处理且不会误发通知。
 
 ## AI 配置文件
 
@@ -218,6 +259,7 @@ environment:
 ├── .global_settings.json        # 全局设置
 ├── .openai_config.json          # AI 配置
 ├── .telegram_api.json           # Telegram API 配置
+├── .rate_limit_blocks.json      # 限流活动封锁记录（可选）
 ├── logs/                        # 任务执行日志文件
 ├── sessions/                    # Telegram 会话
 │   ├── accounts.json            # 账号元数据（session string 模式）
@@ -255,7 +297,7 @@ environment:
 
 | 建议 | 说明 |
 |------|------|
-| 固定 `APP_SECRET_KEY` | 避免容器重建后所有 Token 失效 |
+| 固定 `APP_SECRET_KEY` | 容器重建及备份恢复后继续验证 Token 并解密敏感设置和 TOTP 密钥 |
 | 设置 `ADMIN_PASSWORD` | 避免使用随机密码后忘记 |
 | 启用 HTTPS | 通过 Nginx/Caddy 反向代理 |
 | 收紧 CORS | 只允许实际前端域名 |

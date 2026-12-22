@@ -25,6 +25,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/auth/passkey/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Passkey Status */
+        get: operations["get_passkey_status_api_auth_passkey_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/auth/me": {
         parameters: {
             query?: never;
@@ -230,6 +247,164 @@ export interface paths {
         put?: never;
         /** Reset Totp */
         post: operations["reset_totp_api_user_totp_reset_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/user/totp/recovery-codes/regenerate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Regenerate Recovery Codes
+         * @description 校验当前密码后重新生成一次性恢复码，旧恢复码立即失效。
+         */
+        post: operations["regenerate_recovery_codes_api_user_totp_recovery_codes_regenerate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/user/passkeys/options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Registration Options */
+        post: operations["registration_options_api_user_passkeys_options_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/user/passkeys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Passkeys */
+        get: operations["list_passkeys_api_user_passkeys_get"];
+        put?: never;
+        /** Register */
+        post: operations["register_api_user_passkeys_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/user/passkeys/{credential_pk}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Revoke */
+        delete: operations["revoke_api_user_passkeys__credential_pk__delete"];
+        options?: never;
+        head?: never;
+        /** Rename */
+        patch: operations["rename_api_user_passkeys__credential_pk__patch"];
+        trace?: never;
+    };
+    "/api/auth/passkey/options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Authentication Options */
+        post: operations["authentication_options_api_auth_passkey_options_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/passkey/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Login */
+        post: operations["login_api_auth_passkey_verify_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/accounts/{account_name}/cleanup/targets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Cleanup Targets */
+        get: operations["list_cleanup_targets_api_accounts__account_name__cleanup_targets_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/accounts/cleanup/receipts/{request_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Cleanup Receipt */
+        get: operations["get_cleanup_receipt_api_accounts_cleanup_receipts__request_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/accounts/cleanup/execute": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Execute Cleanup */
+        post: operations["execute_cleanup_api_accounts_cleanup_execute_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1083,6 +1258,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sign-tasks/resolve-target": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resolve Target */
+        post: operations["resolve_target_api_sign_tasks_resolve_target_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sign-tasks/chats/{account_name}": {
         parameters: {
             query?: never;
@@ -1134,6 +1326,125 @@ export interface paths {
          *     other available accounts.
          */
         get: operations["get_chat_avatar_api_sign_tasks_chats__account_name__avatar__chat_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/debug-sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Debug Session */
+        post: operations["create_debug_session_api_debug_sessions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/debug-sessions/{session_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Debug Session */
+        get: operations["get_debug_session_api_debug_sessions__session_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/debug-sessions/{session_id}/actions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Edit Debug Actions */
+        put: operations["edit_debug_actions_api_debug_sessions__session_id__actions_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/debug-sessions/{session_id}/step": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Execute Debug Step */
+        post: operations["execute_debug_step_api_debug_sessions__session_id__step_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/debug-sessions/{session_id}/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resolve Debug Step */
+        post: operations["resolve_debug_step_api_debug_sessions__session_id__resolve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/debug-sessions/{session_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel Debug Session */
+        post: operations["cancel_debug_session_api_debug_sessions__session_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/debug-sessions/{session_id}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Export Debug Session */
+        get: operations["export_debug_session_api_debug_sessions__session_id__export_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3758,6 +4069,13 @@ export interface components {
             error: string;
             status?: components["schemas"]["RunTaskStatusResult"];
         };
+        /** CeremonyResponse */
+        CeremonyResponse: {
+            /** Ceremony Id */
+            ceremony_id: string;
+            /** Credential */
+            credential?: unknown;
+        };
         /** ChangePasswordRequest */
         ChangePasswordRequest: {
             /** Old Password */
@@ -3795,6 +4113,7 @@ export interface components {
              * @description Chat ID
              */
             chat_id: number;
+            resolved_target?: components["schemas"]["ResolvedTaskTarget"];
             /**
              * Name
              * @description Chat name
@@ -3888,6 +4207,88 @@ export interface components {
             column?: number;
             /** Error */
             error?: string;
+        };
+        /** CleanupExecuteRequest */
+        CleanupExecuteRequest: {
+            /**
+             * Request Id
+             * Format: uuid
+             */
+            request_id: string;
+            /**
+             * Confirmed
+             * @enum {boolean}
+             */
+            confirmed: true;
+            /** Items */
+            items: components["schemas"]["CleanupItem"][];
+        };
+        /** CleanupItem */
+        CleanupItem: {
+            /** Account Name */
+            account_name: string;
+            /** Target Id */
+            target_id: number;
+            /**
+             * Operation
+             * @enum {string}
+             */
+            operation: "leave_chat" | "block_user";
+        };
+        /** CleanupReceiptResponse */
+        CleanupReceiptResponse: {
+            /**
+             * Request Id
+             * Format: uuid
+             */
+            request_id: string;
+            /** Results */
+            results: components["schemas"]["CleanupResult"][];
+        };
+        /** CleanupResult */
+        CleanupResult: {
+            /** Account Name */
+            account_name: string;
+            /** Target Id */
+            target_id: number;
+            /**
+             * Operation
+             * @enum {string}
+             */
+            operation: "leave_chat" | "block_user";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "success" | "failed" | "cooldown" | "manual_review";
+            /** Code */
+            code: string;
+            /** Message */
+            message: string;
+            /** Retry After Seconds */
+            retry_after_seconds?: number;
+        };
+        /** CleanupTarget */
+        CleanupTarget: {
+            /** Id */
+            id: number;
+            /** Title */
+            title: string;
+            /**
+             * Type
+             * @enum {string}
+             */
+            type: "group" | "supergroup" | "forum" | "channel" | "bot" | "private";
+            /**
+             * Operation
+             * @enum {string}
+             */
+            operation: "leave_chat" | "block_user";
+        };
+        /** CleanupTargetsResponse */
+        CleanupTargetsResponse: {
+            /** Targets */
+            targets: components["schemas"]["CleanupTarget"][];
         };
         /**
          * ClearAccountLogsResponse
@@ -4033,6 +4434,168 @@ export interface components {
              */
             updated_at: string;
         };
+        /** DebugButton */
+        DebugButton: {
+            /** Text */
+            text: string;
+            /** Url */
+            url?: string;
+            /**
+             * Index
+             * @description 可执行按钮在消息按钮数组中的位置，从 0 开始
+             */
+            index?: number;
+        };
+        /** DebugCreate */
+        DebugCreate: {
+            /** Account Name */
+            account_name: string;
+            /** Chat Id */
+            chat_id: number;
+            resolved_target?: components["schemas"]["ResolvedTaskTarget"];
+            /** Actions */
+            actions?: Record<string, never>[];
+            /** Task Name */
+            task_name?: string;
+            /** Template Id */
+            template_id?: string;
+        };
+        /** DebugEdit */
+        DebugEdit: {
+            /** Version */
+            version: number;
+            /** Actions */
+            actions: Record<string, never>[];
+        };
+        /** DebugExecute */
+        DebugExecute: {
+            /** Version */
+            version: number;
+            /**
+             * Confirm Side Effects
+             * @default false
+             */
+            confirm_side_effects: boolean;
+        };
+        /** DebugExport */
+        DebugExport: {
+            /** Chat Id */
+            chat_id: number;
+            resolved_target?: components["schemas"]["ResolvedTaskTarget"];
+            /** Actions */
+            actions?: Record<string, never>[];
+            /** Steps */
+            steps?: Record<string, never>[];
+        };
+        /** DebugMessage */
+        DebugMessage: {
+            /** Message Id */
+            message_id: number;
+            /** Text */
+            text: string;
+            /**
+             * Revision
+             * @description 收到该消息时观察到的版本
+             */
+            revision?: string;
+            /** Buttons */
+            buttons?: components["schemas"]["DebugButton"][];
+            /** Links */
+            links?: string[];
+        };
+        /** DebugNextStep */
+        DebugNextStep: {
+            /** Index */
+            index: number;
+            /** Action */
+            action: Record<string, never>;
+            /** Side Effects */
+            side_effects: ("send_message" | "click_button" | "join_chat" | "call_ai")[];
+            /** Requires Confirmation */
+            requires_confirmation: boolean;
+            /**
+             * Retry Observation Only
+             * @default false
+             */
+            retry_observation_only: boolean;
+        };
+        /** DebugResolve */
+        DebugResolve: {
+            /** Version */
+            version: number;
+            /**
+             * Disposition
+             * @enum {string}
+             */
+            disposition: "applied" | "not_applied";
+        };
+        /** DebugSessionOut */
+        DebugSessionOut: {
+            /** Id */
+            id: string;
+            /** Account Name */
+            account_name: string;
+            /** Chat Id */
+            chat_id: number;
+            resolved_target?: components["schemas"]["ResolvedTaskTarget"];
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "paused" | "running" | "cancelling" | "unknown" | "cancelled" | "expired";
+            /** Version */
+            version: number;
+            /** Expires At */
+            expires_at: number;
+            /** Next Index */
+            next_index: number;
+            /** Actions */
+            actions: Record<string, never>[];
+            next_step?: components["schemas"]["DebugNextStep"];
+            last_result?: components["schemas"]["DebugStepResult"];
+        };
+        /** DebugStepResult */
+        DebugStepResult: {
+            /** Index */
+            index: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "success" | "failed" | "skipped" | "unknown";
+            /**
+             * Message
+             * @default
+             */
+            message: string;
+            /**
+             * Error Code
+             * @enum {string}
+             */
+            error_code?: "DEBUG_BUTTON_RESELECT_REQUIRED";
+            /** Replies */
+            replies?: components["schemas"]["DebugMessage"][];
+            /** Callback Text */
+            callback_text?: string;
+            /** Callback Url */
+            callback_url?: string;
+            /** Join Status */
+            join_status?: string;
+            /** Retry After Seconds */
+            retry_after_seconds?: number;
+            /** Operation Ids */
+            operation_ids?: string[];
+            /**
+             * Manual Disposition
+             * @enum {string}
+             */
+            manual_disposition?: "applied" | "not_applied";
+        };
+        /** DebugVersion */
+        DebugVersion: {
+            /** Version */
+            version: number;
+        };
         /**
          * DeleteAccountResponse
          * @description 删除账号响应
@@ -4109,6 +4672,8 @@ export interface components {
             success: boolean;
             /** Message */
             message: string;
+            /** Recovery Codes */
+            recovery_codes?: string[];
         };
         /**
          * ExecutionStatus
@@ -4955,6 +5520,43 @@ export interface components {
              */
             ok: boolean;
         };
+        /** PasskeyOptions */
+        PasskeyOptions: {
+            /** Ceremony Id */
+            ceremony_id: string;
+            /** Options */
+            options: Record<string, never>;
+        };
+        /** PasskeyOut */
+        PasskeyOut: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /** Aaguid */
+            aaguid: string;
+            /** Transports */
+            transports: string[];
+            /** Backup Eligible */
+            backup_eligible: boolean;
+            /** Backup State */
+            backup_state: boolean;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Last Used At
+             * Format: date-time
+             */
+            last_used_at?: string;
+        };
+        /** PasskeyStatusResponse */
+        PasskeyStatusResponse: {
+            /** Enabled */
+            enabled: boolean;
+        };
         /** PluginConfigResponse */
         PluginConfigResponse: {
             /** Name */
@@ -5440,12 +6042,45 @@ export interface components {
          * @enum {string}
          */
         QueueJobStatus: "queued" | "leased" | "running" | "succeeded" | "failed" | "cancelled" | "expired";
+        /** RegenerateRecoveryCodesRequest */
+        RegenerateRecoveryCodesRequest: {
+            /** Password */
+            password: string;
+        };
+        /** RegenerateRecoveryCodesResponse */
+        RegenerateRecoveryCodesResponse: {
+            /** Success */
+            success: boolean;
+            /** Message */
+            message: string;
+            /** Recovery Codes */
+            recovery_codes?: string[];
+            /**
+             * Recovery Codes Remaining
+             * @default 0
+             */
+            recovery_codes_remaining: number;
+        };
+        /** RegistrationResponse */
+        RegistrationResponse: {
+            /** Ceremony Id */
+            ceremony_id: string;
+            /** Credential */
+            credential?: unknown;
+            /** Name */
+            name?: unknown;
+        };
         /** ReloadPluginsResponse */
         ReloadPluginsResponse: {
             /** Count */
             count: number;
             /** Plugins */
             plugins: components["schemas"]["PluginInfo"][];
+        };
+        /** RenamePasskey */
+        RenamePasskey: {
+            /** Name */
+            name: string;
         };
         /**
          * ResetAuthorizationsResponse
@@ -5476,6 +6111,46 @@ export interface components {
             success: boolean;
             /** Message */
             message: string;
+        };
+        /** ResolveTaskTargetError */
+        ResolveTaskTargetError: {
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "ACCOUNT_SESSION_INVALID" | "TARGET_INVALID" | "TARGET_INVITE_LINK" | "TARGET_INACCESSIBLE" | "TARGET_TEMPORARY_ERROR";
+            /** Detail */
+            detail: string;
+        };
+        /** ResolveTaskTargetRequest */
+        ResolveTaskTargetRequest: {
+            /** Account Name */
+            account_name: string;
+            /** Target */
+            target: string;
+        };
+        /**
+         * ResolvedTaskTarget
+         * @description 可选 peer 恢复信息，任务身份始终取 chat_id。
+         */
+        ResolvedTaskTarget: {
+            /** Username */
+            username?: string;
+        };
+        /** ResolvedTaskTargetOut */
+        ResolvedTaskTargetOut: {
+            /** Id */
+            id: number;
+            /** Title */
+            title?: string;
+            /** Username */
+            username?: string;
+            /** Type */
+            type: string;
+            /** First Name */
+            first_name?: string;
+            /** Start Command */
+            start_command?: string;
         };
         /**
          * RunTaskStartResult
@@ -6481,6 +7156,13 @@ export interface components {
              */
             message: string;
         };
+        /** StepUp */
+        StepUp: {
+            /** Password */
+            password: string;
+            /** Totp Code */
+            totp_code?: string;
+        };
         /** TOTPRequiredResponse */
         TOTPRequiredResponse: {
             /**
@@ -6496,6 +7178,11 @@ export interface components {
             enabled: boolean;
             /** Secret */
             secret?: string;
+            /**
+             * Recovery Codes Remaining
+             * @default 0
+             */
+            recovery_codes_remaining: number;
         };
         /** TaskHistoryItem */
         TaskHistoryItem: {
@@ -7034,6 +7721,26 @@ export interface operations {
             };
         };
     };
+    get_passkey_status_api_auth_passkey_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasskeyStatusResponse"];
+                };
+            };
+        };
+    };
     me_api_auth_me_get: {
         parameters: {
             query?: never;
@@ -7335,6 +8042,341 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DisableTOTPResponse"];
+                };
+            };
+        };
+    };
+    regenerate_recovery_codes_api_user_totp_recovery_codes_regenerate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RegenerateRecoveryCodesRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RegenerateRecoveryCodesResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    registration_options_api_user_passkeys_options_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StepUp"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasskeyOptions"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_passkeys_api_user_passkeys_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasskeyOut"][];
+                };
+            };
+        };
+    };
+    register_api_user_passkeys_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RegistrationResponse"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasskeyOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revoke_api_user_passkeys__credential_pk__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                credential_pk: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StepUp"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rename_api_user_passkeys__credential_pk__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                credential_pk: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RenamePasskey"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasskeyOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    authentication_options_api_auth_passkey_options_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasskeyOptions"];
+                };
+            };
+        };
+    };
+    login_api_auth_passkey_verify_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CeremonyResponse"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_cleanup_targets_api_accounts__account_name__cleanup_targets_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CleanupTargetsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_cleanup_receipt_api_accounts_cleanup_receipts__request_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CleanupReceiptResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    execute_cleanup_api_accounts_cleanup_execute_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CleanupExecuteRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CleanupReceiptResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -8856,6 +9898,75 @@ export interface operations {
             };
         };
     };
+    resolve_target_api_sign_tasks_resolve_target_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResolveTaskTargetRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResolvedTaskTargetOut"];
+                };
+            };
+            /** @description Invalid target or invite link */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResolveTaskTargetError"];
+                };
+            };
+            /** @description Target inaccessible to this account */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResolveTaskTargetError"];
+                };
+            };
+            /** @description Telegram account login required */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResolveTaskTargetError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Temporary target lookup failure */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResolveTaskTargetError"];
+                };
+            };
+        };
+    };
     get_account_chats_api_sign_tasks_chats__account_name__get: {
         parameters: {
             query?: {
@@ -8943,6 +10054,241 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_debug_session_api_debug_sessions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DebugCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DebugSessionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_debug_session_api_debug_sessions__session_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DebugSessionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    edit_debug_actions_api_debug_sessions__session_id__actions_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DebugEdit"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DebugSessionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    execute_debug_step_api_debug_sessions__session_id__step_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DebugExecute"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DebugSessionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resolve_debug_step_api_debug_sessions__session_id__resolve_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DebugResolve"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DebugSessionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_debug_session_api_debug_sessions__session_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DebugVersion"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DebugSessionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_debug_session_api_debug_sessions__session_id__export_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DebugExport"];
                 };
             };
             /** @description Validation Error */

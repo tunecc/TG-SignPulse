@@ -12,6 +12,18 @@ import {
 } from '../lib/task-form-utils'
 import type { RawTaskAction, TaskActionItem } from '../lib/types'
 
+it('round-trips an exported exact button position and explicit timeout', () => {
+  const [action] = parseStepsToActions([{
+    step_id: 'click', node_type: 'action', action_type: 'CLICK_KEYBOARD_BY_TEXT',
+    params: { text: '签到', match_mode: 'exact', button_index: 1 },
+    timeout_seconds: 25, timeout_exact: true,
+  }])!
+  expect(actionsToFlowSteps(buildActions([action]))[0]).toMatchObject({
+    params: { text: '签到', match_mode: 'exact', button_index: 1 },
+    timeout_seconds: 25, timeout_exact: true,
+  })
+})
+
 it('defaults JEV assistance on for legacy actions and preserves explicit off', () => {
   const parsed = parseSingleAction({ action: 3, text: '签到', wait_for_reply: true })[0]
   expect(parsed.semantic_button?.mode).toBe('assist')
@@ -196,6 +208,20 @@ describe('buildSingleAction', () => {
     const item: TaskActionItem = { id: 1, type: 'bot_cmd', value: 'mybot', aiPrompt: '', commandPrefix: '/go' }
     const result = buildSingleAction(item)
     expect(result).toEqual({ action: 9, bot_username: 'mybot', command_prefix: '/go' })
+  })
+
+  it('bot_cmd 空白命令前缀不落盘（避免自动加群图回填失败）', () => {
+    const item: TaskActionItem = { id: 1, type: 'bot_cmd', value: 'mybot', aiPrompt: '', commandPrefix: '   ' }
+    const result = buildSingleAction(item)
+    expect(result).toEqual({ action: 9, bot_username: 'mybot' })
+    expect(result).not.toHaveProperty('command_prefix')
+  })
+
+  it('bot_cmd 默认 /start 前缀不落盘（回填后仍为默认，图一致）', () => {
+    const item: TaskActionItem = { id: 1, type: 'bot_cmd', value: 'mybot', aiPrompt: '', commandPrefix: '/start' }
+    const result = buildSingleAction(item)
+    expect(result).toEqual({ action: 9, bot_username: 'mybot' })
+    expect(result).not.toHaveProperty('command_prefix')
   })
 
   it('delay 返回 null', () => {
@@ -486,4 +512,24 @@ it('includes daily attendance in new and saved default reply rules', () => {
   expect(actionsToFlowSteps([action])[1].success_patterns).toContain('每日成功出勤')
   expect(parseActions([{ ...action, reply_success_patterns: previousDefaults }])[0].reply_success_patterns)
     .toContain('每日成功出勤')
+})
+
+describe('JOIN_CHAT form payload', () => {
+  it.each(['JOIN_CHAT', '10', 10])('round-trips JOIN_CHAT action type %s with target and limits', (actionType) => {
+    const params = { chat: '-1001234567890123456', daily_limit: 3, min_interval_seconds: 9 }
+    const [form] = parseStepsToActions([{ step_id: 'join', node_type: 'action', action_type: actionType, params }])!
+    expect(form).toMatchObject({
+      type: 'join_chat', value: params.chat, dailyLimit: 3, minIntervalSeconds: 9,
+    })
+    expect(buildActions([form])).toEqual([{ action: 10, ...params }])
+    expect(actionsToFlowSteps(buildActions([form]))[0]).toMatchObject({
+      action_type: 'JOIN_CHAT', params,
+    })
+  })
+
+  it('hydrates legacy numeric JOIN_CHAT targets without adding omitted safeguards', () => {
+    const [form] = parseActions([{ action: 10, chat: -1001234567 }])
+    expect(form).toMatchObject({ type: 'join_chat', value: '-1001234567' })
+    expect(buildActions([form])).toEqual([{ action: 10, chat: '-1001234567' }])
+  })
 })

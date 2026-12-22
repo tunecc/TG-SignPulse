@@ -22,10 +22,28 @@ const ACTION_TYPE_MAP: Record<number, TaskActionType> = {
   6: 'vision_send',
   7: 'calc_click',
   9: 'bot_cmd',
+  10: 'join_chat',
   99: 'custom_plugin',
 }
 
 const DEFAULT_CMD_PREFIX = '/start'
+
+export const JOIN_CHAT_DAILY_LIMIT = 5
+export const JOIN_CHAT_MAX_INTERVAL_SECONDS = 60
+
+export function joinChatValidation(action: TaskActionItem) {
+  const target = action.value.trim()
+  const validTarget = /^(?:@[a-z][a-z0-9_]{0,31}|(?:https?:\/\/)?t\.me\/(?:\+[a-z0-9_-]+|joinchat\/[a-z0-9_-]+|[a-z][a-z0-9_]{0,31})\/?)$/i.test(target)
+    || (/^-100[0-9]{1,16}$/.test(target) && BigInt(target) >= -(2n ** 63n))
+    || target.includes('{{') || target.includes('{dict:')
+  const validLimit = (value: number | undefined, max: number) =>
+    value === undefined || (Number.isInteger(value) && value >= 1 && value <= max)
+  return {
+    target: !validTarget,
+    dailyLimit: !validLimit(action.dailyLimit, JOIN_CHAT_DAILY_LIMIT),
+    interval: !validLimit(action.minIntervalSeconds, JOIN_CHAT_MAX_INTERVAL_SECONDS),
+  }
+}
 
 const PREVIOUS_REPLY_SUCCESS_PATTERNS = [
   "签到成功",
@@ -134,11 +152,20 @@ export function parseSingleAction(raw: RawTaskAction): TaskActionItem[] {
 
   switch (type) {
     case 'send_text':
+      item.value = raw.text || ''
+      break
     case 'click_text_button':
       item.value = raw.text || ''
+      if (raw.match_mode === 'exact') item.matchMode = raw.match_mode
+      if (item.matchMode && raw.button_index != null) item.buttonIndex = raw.button_index
       break
     case 'send_dice':
       item.value = raw.dice || ''
+      break
+    case 'join_chat':
+      item.value = String(raw.chat ?? '')
+      if (raw.daily_limit != null) item.dailyLimit = raw.daily_limit
+      if (raw.min_interval_seconds != null) item.minIntervalSeconds = raw.min_interval_seconds
       break
     case 'bot_cmd':
       item.value = raw.bot_username || ''
@@ -155,10 +182,11 @@ export function parseSingleAction(raw: RawTaskAction): TaskActionItem[] {
       item.plugin_name = raw.plugin_name || ''
       item.params = raw.params ? { ...raw.params } : {}
       item.mode = raw.mode || 'reactive'
-      if (raw.timeout !== undefined) item.timeout = raw.timeout
       break
   }
 
+  if (raw.timeout != null) item.timeout = raw.timeout
+  if (raw.timeout_exact) item.timeoutExact = true
   if (raw.continue_on_error !== undefined) {
     item.continue_on_error = Boolean(raw.continue_on_error)
   }
@@ -228,6 +256,8 @@ export function buildSingleAction(
     case 'click_text_button':
       result.action = 3
       result.text = action.value
+      if (action.matchMode) result.match_mode = action.matchMode
+      if (action.matchMode && action.buttonIndex != null) result.button_index = action.buttonIndex
       break
     case 'vision_click':
       result.action = 4
@@ -245,10 +275,20 @@ export function buildSingleAction(
       result.action = 7
       if (action.aiPrompt) result.ai_prompt = action.aiPrompt
       break
-    case 'bot_cmd':
+    case 'bot_cmd': {
       result.action = 9
       result.bot_username = (action.value || '').trim().replace(/^@/, '')
-      result.command_prefix = (action.commandPrefix || DEFAULT_CMD_PREFIX).trim()
+      const cmdPrefix = (action.commandPrefix ?? '').trim()
+      // 空/空白的命令前缀，以及等于后端默认值 /start 的前缀，都不落盘；
+      // 保证自动加群图（bot_cmd 未设前缀或设默认前缀）能原样回填，不会退化成只读摘要。
+      if (cmdPrefix && cmdPrefix !== DEFAULT_CMD_PREFIX) result.command_prefix = cmdPrefix
+      break
+    }
+    case 'join_chat':
+      result.action = 10
+      result.chat = action.value.trim()
+      if (action.dailyLimit !== undefined) result.daily_limit = action.dailyLimit
+      if (action.minIntervalSeconds !== undefined) result.min_interval_seconds = action.minIntervalSeconds
       break
     case 'custom_plugin': {
       result.action = 99
@@ -256,13 +296,15 @@ export function buildSingleAction(
       result.plugin_name = rawName.trim()
       result.params = action.params ? { ...action.params } : {}
       if (action.mode) result.mode = action.mode
-      if (action.timeout !== undefined) result.timeout = action.timeout
       break
     }
   }
 
-  // 从前一个 delay 动作获取延迟值
-  if (prevAction?.type === 'delay' && prevAction.value) {
+  if (action.timeout !== undefined) result.timeout = action.timeout
+  if (action.timeoutExact && action.timeout !== undefined) result.timeout_exact = true
+
+  // 从前一个可附加到当前动作的延时卡片获取延迟值。
+  if (prevAction?.type === 'delay' && prevAction.value && !prevAction.standaloneDelay) {
     result.delay = prevAction.value
   }
 
@@ -327,21 +369,74 @@ export function buildActions(actions: TaskActionItem[]): BuiltAction[] {
   return result
 }
 
+const DECIMAL_DIGIT = /\p{Decimal_Number}/u
+
+function normalizeDelayDigit(digit: string): string {
+  const codePoint = digit.codePointAt(0)!
+  let start = codePoint
+  while (DECIMAL_DIGIT.test(String.fromCodePoint(start - 1))) start--
+  // Unicode 十进制数字按连续的十个码点编码。
+  return String((codePoint - start) % 10)
+}
+
+export function parseDelayRange(value: string): [number, number] | null {
+  const bounds = value.split('-')
+  if (bounds.length !== 2) return null
+  const [start, end] = bounds.map(bound => {
+    const decimal = bound.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '')
+      .replace(/(?![0-9])\p{Decimal_Number}/gu, normalizeDelayDigit)
+      .replace(/(?<=\d)_(?=\d)/g, '')
+    return /^\+?(?:\d+(?:\.\d*)?|\.\d+)(?:e\+?\d+)?$/i.test(decimal) ? Number(decimal) : NaN
+  })
+  return Number.isFinite(start) && Number.isFinite(end) ? [start, end] : null
+}
+
+/** 按后续动作的索引收集不能写入动作 delay 参数的延时。 */
+export function collectStandaloneDelays(actions: TaskActionItem[]): Map<number, (number | string)[]> {
+  const delays = new Map<number, (number | string)[]>()
+  let actionIndex = 0
+  for (let i = 0; i < actions.length; i++) {
+    const action = actions[i]
+    if (action.type !== 'delay') {
+      actionIndex++
+      continue
+    }
+    const next = actions[i + 1]
+    if (!action.standaloneDelay && next && next.type !== 'delay') continue
+
+    const value = action.value.trim()
+    if (!value) continue
+    const seconds = parseDelayRange(action.value) ? action.value : Number(value)
+    if (typeof seconds === 'number' && (!Number.isFinite(seconds) || seconds < 0)) continue
+    const atPosition = delays.get(actionIndex) ?? []
+    atPosition.push(seconds)
+    delays.set(actionIndex, atPosition)
+  }
+  return delays
+}
+
 /**
  * 将带有 wait_for_reply 的动作列表转换为 PulseFlow steps 列表
  */
-export function actionsToFlowSteps(actions: BuiltAction[]): FlowStep[] {
+export function actionsToFlowSteps(
+  actions: BuiltAction[],
+  standaloneDelays?: ReadonlyMap<number, (number | string)[]>,
+): FlowStep[] {
   const steps: FlowStep[] = []
 
   type PlanItem =
-    | { kind: 'delay'; seconds: number; stepId: string }
+    | { kind: 'delay'; seconds: number | string; stepId: string }
     | { kind: 'action'; action: BuiltAction; stepId: string }
     | { kind: 'wait'; parentAction: BuiltAction; stepId: string }
 
   const plan: PlanItem[] = []
-  for (let i = 0; i < actions.length; i++) {
+  for (let i = 0; i <= actions.length; i++) {
+    standaloneDelays?.get(i)?.forEach((seconds, index) => {
+      plan.push({ kind: 'delay', seconds, stepId: `delay_${i}_${index}` })
+    })
     const act = actions[i]
-    if (act.delay && parseFloat(act.delay) > 0) {
+    if (!act) break
+    if (act.delay && !parseDelayRange(act.delay) && parseFloat(act.delay) > 0) {
       plan.push({ kind: 'delay', seconds: parseFloat(act.delay), stepId: `step_${i}_delay` })
     }
     const actStepId = `step_${i}`
@@ -373,21 +468,32 @@ export function actionsToFlowSteps(actions: BuiltAction[]): FlowStep[] {
         6: 'REPLY_BY_IMAGE_RECOGNITION',
         7: 'CLICK_BUTTON_BY_CALCULATION_PROBLEM',
         9: 'TRIGGER_BOT_COMMAND',
+        10: 'JOIN_CHAT',
         99: 'CUSTOM_PLUGIN',
       }
       const actTypeName = actionTypeMap[act.action] || 'SEND_TEXT'
       const params: FlowActionParams = {}
+      // The runner samples this range just before the action executes.
+      if (act.delay && parseDelayRange(act.delay)) params.delay = act.delay
       if (act.text !== undefined) params.text = act.text
       if (act.dice !== undefined) params.dice = act.dice
       if (act.ai_prompt !== undefined) params.ai_prompt = act.ai_prompt
       if (act.bot_username !== undefined) params.bot_username = act.bot_username
       if (act.command_prefix !== undefined) params.command_prefix = act.command_prefix
+      if (act.chat !== undefined) params.chat = act.chat
+      if (act.daily_limit !== undefined) params.daily_limit = act.daily_limit
+      if (act.min_interval_seconds !== undefined) params.min_interval_seconds = act.min_interval_seconds
       if (act.plugin_name !== undefined) params.plugin_name = act.plugin_name
       if (act.params !== undefined) params.params = act.params
       if (act.mode !== undefined) params.mode = act.mode
       if (act.semantic_button) params.semantic_button = { ...act.semantic_button }
+      if (act.action === 3 && act.match_mode === 'exact') {
+        params.match_mode = act.match_mode
+        if (act.button_index != null) params.button_index = act.button_index
+      }
       if (act.semantic_triage) params.semantic_triage = { ...act.semantic_triage }
       if (act.continue_on_error) params.continue_on_error = true
+      if (act.skip_if_matched) params.skip_if_matched = act.skip_if_matched
 
       const step: FlowStep = {
         step_id: item.stepId,
@@ -397,7 +503,7 @@ export function actionsToFlowSteps(actions: BuiltAction[]): FlowStep[] {
         next_step_id: nextStepId,
       }
       if (act.timeout) step.timeout_seconds = act.timeout
-      if (act.skip_if_matched) step.skip_if = act.skip_if_matched
+      if (act.timeout_exact) step.timeout_exact = true
       if (act.continue_on_error) step.on_failure_step_id = nextStepId
       if (act.stop_flow_on_terminal) step.terminal_policy = 'stop_flow'
       steps.push(step)
@@ -449,18 +555,20 @@ export function parseStepsToActions(steps: FlowStep[]): TaskActionItem[] | null 
     if (!step || typeof step !== 'object') return null
     const ntype = String(step.node_type || 'action').toLowerCase()
     if (ntype === 'delay') {
+      const value = String(step.delay_seconds ?? step.seconds ?? 1)
       items.push({
         id: nextActionId(),
         type: 'delay',
-        value: String(step.delay_seconds || step.seconds || 1),
+        value,
         aiPrompt: '',
+        ...(parseDelayRange(value) ? { standaloneDelay: true } : {}),
       })
       i++
       continue
     }
     if (ntype === 'action') {
       const actType = step.action_type || step.action || 1
-      const params = step.params || step.config || {}
+      const params = { ...step.config, ...step.params }
       let actionNum = 1
       if (typeof actType === 'string') {
         const at = actType.toUpperCase()
@@ -472,23 +580,31 @@ export function parseStepsToActions(steps: FlowStep[]): TaskActionItem[] | null 
         else if (at === 'REPLY_BY_IMAGE_RECOGNITION' || at === '6') actionNum = 6
         else if (at === 'CLICK_BUTTON_BY_CALCULATION_PROBLEM' || at === '7') actionNum = 7
         else if (at === 'TRIGGER_BOT_COMMAND' || at === '9') actionNum = 9
+        else if (at === 'JOIN_CHAT' || at === '10') actionNum = 10
         else if (at === 'CUSTOM_PLUGIN' || at === '99') actionNum = 99
       } else if (typeof actType === 'number') {
         actionNum = actType
       }
       const rawAct: RawTaskAction = {
         action: actionNum,
+        delay: params.delay,
         text: params.text,
         dice: params.dice,
         ai_prompt: params.ai_prompt,
         bot_username: params.bot_username,
         command_prefix: params.command_prefix,
+        chat: params.chat,
+        daily_limit: params.daily_limit,
+        min_interval_seconds: params.min_interval_seconds,
         plugin_name: params.plugin_name,
         params: params.params,
         mode: params.mode,
         timeout: step.timeout_seconds,
+        timeout_exact: step.timeout_exact,
+        match_mode: params.match_mode,
+        button_index: params.button_index,
         continue_on_error: step.on_failure_step_id !== 'FAIL' && step.on_failure_step_id !== '_TERMINAL_FAIL' && !!step.on_failure_step_id,
-        skip_if_matched: step.skip_if,
+        skip_if_matched: params.skip_if_matched ?? step.skip_if,
         stop_flow_on_terminal: step.terminal_policy === 'stop_flow',
         semantic_button: params.semantic_button,
         semantic_triage: params.semantic_triage,
@@ -498,6 +614,7 @@ export function parseStepsToActions(steps: FlowStep[]): TaskActionItem[] | null 
         i++
         continue
       }
+      items.push(...parsed.slice(0, -1))
       const actionItem = parsed[parsed.length - 1]
 
       // 检查后续紧邻节点是否为配套的 wait_event
