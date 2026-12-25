@@ -2,7 +2,6 @@
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getAuthToken } from '../lib/api/core'
-import { getAppVersion } from '../lib/api'
 import {
   LayoutDashboard,
   Users,
@@ -17,6 +16,7 @@ import {
   Menu,
   X,
   Search,
+  ArrowUpCircle,
 } from '@lucide/vue'
 import Github from '../components/icons/GithubIcon.vue'
 import SignPulseMark from '../components/icons/SignPulseMark.vue'
@@ -24,6 +24,10 @@ import { hasOpenModal } from '../components/Modal.vue'
 import CommandPalette from '../components/CommandPalette.vue'
 import { useTheme } from '../composables/useTheme'
 import { useI18n } from '../composables/useI18n'
+import {
+  useSettingsVersionCheck,
+  normalizeVersionTag,
+} from '../composables/useSettingsVersionCheck'
 import { useAccountsStore } from '../stores/accounts'
 import { useActiveRunsStore } from '../stores/activeRuns'
 import { lockBodyScroll, unlockBodyScroll } from '../lib/body-scroll-lock'
@@ -41,7 +45,24 @@ const activeRunsStore = useActiveRunsStore()
 const isMobileMenuOpen = ref(false)
 const showProfileModal = ref(false)
 const commandPaletteRef = ref<InstanceType<typeof CommandPalette> | null>(null)
-const sidebarVersion = ref('')
+const {
+  appVersion,
+  latestVersion,
+  latestUrl,
+  hasVisibleUpdate,
+  checkLatestVersionSilently,
+  dismissVersion,
+} = useSettingsVersionCheck()
+const sidebarVersion = computed(() =>
+  appVersion.value?.version ? `v${normalizeVersionTag(appVersion.value.version)}` : '',
+)
+const openUpdateRelease = () => {
+  if (latestUrl.value) {
+    window.open(latestUrl.value, '_blank', 'noopener,noreferrer')
+    return
+  }
+  goSettingsAbout()
+}
 const isApplePlatform = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)
 const commandShortcutLabel = isApplePlatform ? '⌘K' : 'Ctrl+K'
 
@@ -59,17 +80,6 @@ const onViewportChange = () => {
   isMobileView.value = mobileQuery.matches
 }
 const sidebarHidden = computed(() => isMobileView.value && !isMobileMenuOpen.value)
-
-const loadSidebarVersion = async () => {
-  const token = getAuthToken()
-  if (!token) return
-  try {
-    const info = await getAppVersion(token)
-    sidebarVersion.value = info.version ? `v${info.version}` : ''
-  } catch {
-    sidebarVersion.value = ''
-  }
-}
 
 const goSettingsAbout = () => {
   isMobileMenuOpen.value = false
@@ -106,7 +116,7 @@ watch(isMobileMenuOpen, async (open, prev) => {
 onMounted(() => {
   window.addEventListener('keydown', onKeydown)
   mobileQuery.addEventListener('change', onViewportChange)
-  void loadSidebarVersion()
+  void checkLatestVersionSilently()
   void prefetchPasskeyStatus()
   if (getAuthToken()) {
     void accountsStore.ensureAccounts().catch(() => { /* 非关键角标预热，失败静默忽略 */ })
@@ -221,15 +231,13 @@ const handleNavClick = () => {
         <SignPulseMark size="sm" />
         <div class="min-w-0 flex-1">
           <div class="font-mono font-semibold tracking-wide text-[var(--sp-text)] text-[12.5px] leading-none">TG-SignPulse</div>
-          <div class="text-[10px] text-[var(--sp-text-muted)] mt-1 tracking-wide truncate">
+          <div v-if="sidebarVersion" class="text-[10px] text-[var(--sp-text-muted)] mt-1 tracking-wide truncate">
             <button
-              v-if="sidebarVersion"
               type="button"
               class="inline-flex items-center px-1.5 py-0.5 rounded-[var(--sp-radius-sm)] bg-[var(--sp-surface-muted)] text-[var(--sp-text-muted)] font-mono hover:text-[var(--sp-accent-text)] transition-colors cursor-pointer"
               :title="t('settings.aboutTitle')"
               @click="goSettingsAbout"
             >{{ sidebarVersion }}</button>
-            <span v-else>{{ t('common.brandSubtitle') }}</span>
           </div>
         </div>
         <!-- 仅移动端抽屉显示关闭；提高可点区域与层级 -->
@@ -319,15 +327,46 @@ const handleNavClick = () => {
           </h1>
         </div>
         <div class="flex items-center gap-2">
+          <div
+            v-if="hasVisibleUpdate"
+            data-testid="topbar-update-pill"
+            class="hidden md:inline-flex items-center gap-1.5 h-8 pl-2.5 pr-1.5 rounded-full border border-[var(--sp-accent)]/35 bg-[var(--sp-accent-soft)] text-[var(--sp-accent-text)] text-xs"
+          >
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 font-medium hover:underline cursor-pointer"
+              :title="t('settings.updateAvailableHint')"
+              @click="openUpdateRelease"
+            >
+              <ArrowUpCircle class="w-3.5 h-3.5 shrink-0" />
+              <span class="font-mono">v{{ normalizeVersionTag(latestVersion) }}</span>
+            </button>
+            <button
+              type="button"
+              class="px-1 py-0.5 rounded text-[10px] opacity-80 hover:opacity-100 hover:bg-[var(--sp-accent)]/15 cursor-pointer"
+              :title="t('settings.dismissUpdateForever')"
+              @click="dismissVersion(latestVersion, 'forever')"
+            >
+              {{ t('settings.dismissUpdateForeverShort') }}
+            </button>
+            <button
+              type="button"
+              class="p-0.5 rounded-full opacity-75 hover:opacity-100 hover:bg-[var(--sp-accent)]/15 cursor-pointer"
+              :title="t('settings.dismissUpdateSession')"
+              :aria-label="t('settings.dismissUpdateSession')"
+              @click="dismissVersion(latestVersion, 'session')"
+            >
+              <X class="w-3 h-3" />
+            </button>
+          </div>
           <button
             type="button"
-            class="hidden sm:inline-flex items-center gap-2 h-8 px-2.5 rounded-[var(--sp-radius-md)] border border-[var(--sp-border-subtle)] bg-[var(--sp-surface)]/80 hover:border-[var(--sp-border-strong)] text-xs text-[var(--sp-text-muted)] hover:text-[var(--sp-text)] transition-colors cursor-pointer"
+            class="hidden sm:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[var(--sp-radius-md)] border border-[var(--sp-border-subtle)] bg-[var(--sp-surface)]/80 hover:border-[var(--sp-border-strong)] text-xs text-[var(--sp-text-muted)] hover:text-[var(--sp-text)] transition-colors cursor-pointer"
             :title="t('commandPalette.title')"
             :aria-label="t('commandPalette.title')"
             @click="commandPaletteRef?.open()"
           >
             <Search class="w-3.5 h-3.5 shrink-0" />
-            <span class="hidden md:inline">{{ t('common.shortcutSearch') }}</span>
             <kbd class="px-1.5 py-0.5 rounded-[var(--sp-radius-sm)] bg-[var(--sp-surface-muted)] border border-[var(--sp-border)] text-[10px] font-mono leading-none">{{ commandShortcutLabel }}</kbd>
           </button>
           <div class="flex items-center gap-0.5 p-0.5 rounded-[var(--sp-radius-md)] border border-[var(--sp-border-subtle)] bg-[var(--sp-surface)]/80">
